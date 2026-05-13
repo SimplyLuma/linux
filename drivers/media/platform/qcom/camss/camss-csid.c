@@ -29,6 +29,8 @@
 /* offset of CSID registers in VFE region for VFE 480 */
 #define VFE_480_CSID_OFFSET 0x1200
 #define VFE_480_LITE_CSID_OFFSET 0x200
+/* offset of CSID registers in VFE region for SM7150 (VFE 175) */
+#define VFE_7150_CSID_OFFSET 0x4000
 
 #define CSID_HW_VERSION		0x0
 #define		HW_VERSION_STEPPING	0
@@ -1113,7 +1115,11 @@ int msm_csid_subdev_init(struct camss *camss, struct csid_device *csid,
 
 	/* Memory */
 
-	if (camss->res->version == CAMSS_8250 || camss->res->version == CAMSS_7150) {
+	if (camss->res->version == CAMSS_7150) {
+		/* as on titan 480, but only the two full IFEs have a CSID here */
+		csid->base = csid->res->parent_dev_ops->get_base_address(camss, id)
+			+ VFE_7150_CSID_OFFSET;
+	} else if (camss->res->version == CAMSS_8250) {
 		/* for titan 480, CSID registers are inside the VFE region,
 		 * between the VFE "top" and "bus" registers. this requires
 		 * VFE to be initialized before CSID
