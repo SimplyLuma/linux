@@ -277,7 +277,7 @@
 
 		vddpx_3:
 		vreg_l10a_1p8: ldo10 {
-			regulator-min-microvolt = <1720000>;
+			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1832000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
@@ -315,7 +315,7 @@
 		};
 
 		vreg_l15a_1p8: ldo15 {
-			regulator-min-microvolt = <1696000>;
+			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1904000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};

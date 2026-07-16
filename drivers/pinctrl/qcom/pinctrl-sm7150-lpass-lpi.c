@@ -81,7 +81,7 @@ static const char * const swr_tx_data_groups[] = { "gpio1", "gpio2", "gpio5" };
 
 static const struct lpi_pingroup sm7150_groups[] = {
 	LPI_PINGROUP(0, 0, slimbus_clk, swr_tx_clk, _, _),
-	LPI_PINGROUP(1, 2, swr_tx_data, audio_ref, _, _),
+	LPI_PINGROUP(1, 2, _, audio_ref, swr_tx_data, _),
 	LPI_PINGROUP(2, 4, slimbus_data, swr_tx_data, _, _),
 	LPI_PINGROUP(3, 8, slimbus_data, swr_rx_clk, _, _),
 	LPI_PINGROUP(4, 10, slimbus_data, swr_rx_data, prim_mclk_a, _),
