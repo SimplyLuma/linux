@@ -87,10 +87,39 @@
 			};
 		};
 
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
 		i2s-dai-link {
 			link-name = "I2S Playback";
 			cpu {
 				sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&tas2562 0>, <&tas2564 0>;
+			};
+		};
+
+		/*
+		 * The amps' I/V sense feedback: they continuously report the
+		 * real voltage and current at the speaker terminals back over
+		 * SD1. Android uses this for its smart-amp algorithm; here it
+		 * doubles as the only way to observe, from the SoC, whether
+		 * the amps are actually driving the speaker at all.
+		 */
+		i2s-capture-dai-link {
+			link-name = "I2S Capture";
+			cpu {
+				sound-dai = <&q6afedai TERTIARY_MI2S_TX>;
 			};
 
 			platform {
@@ -320,11 +349,21 @@
 		reg = <TERTIARY_MI2S_RX>;
 		qcom,sd-lines = <0>;
 	};
+
+	qi2s@21 {
+		reg = <TERTIARY_MI2S_TX>;
+		qcom,sd-lines = <1>;
+	};
 };
 
 &q6asmdai {
 	dai@0 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		direction = <Q6ASM_DAI_TX>;
 	};
 };
 
