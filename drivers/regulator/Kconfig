@@ -1851,6 +1851,18 @@ config REGULATOR_VQMMC_IPQ4019
 	  This driver provides support for the VQMMC LDO I/0
 	  voltage regulator of the IPQ4019 SD/EMMC controller.
 
+config REGULATOR_WL2866D
+	tristate "Will Semiconductor WL2866D camera PMIC regulators"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  This driver supports the four LDOs of the Will Semiconductor
+	  WL2866D camera PMIC: two digital (DVDD1/DVDD2) and two analog
+	  (AVDD1/AVDD2) rails, used to supply camera sensors.
+
+	  Say M here if you want to include support for the regulators as
+	  a module. The module will be called wl2866d-regulator.
+
 config REGULATOR_WM831X
 	tristate "Wolfson Microelectronics WM831x PMIC regulators"
 	depends on MFD_WM831X

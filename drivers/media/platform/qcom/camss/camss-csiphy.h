@@ -42,6 +42,8 @@ struct csiphy_lanes_cfg {
 
 struct csiphy_csi2_cfg {
 	struct csiphy_lanes_cfg lane_cfg;
+	/* V4L2_MBUS_CSI2_DPHY or V4L2_MBUS_CSI2_CPHY */
+	enum v4l2_mbus_type bus_type;
 };
 
 struct csiphy_config {

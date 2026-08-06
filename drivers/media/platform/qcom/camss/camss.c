@@ -1955,12 +1955,13 @@ static const struct camss_subdev_resources csiphy_res_7150[] = {
 	{
 		.regulators = {
 			{ .supply = "vdda-phy", .init_load_uA = 0 },
-			{ .supply = "vdda-pll", .init_load_uA = 0 }
+			{ .supply = "vdda-pll", .init_load_uA = 0 },
+			{ .supply = "refgen", .init_load_uA = 0 }
 		},
 		.clock = { "cphy_rx_src", "csiphy0", "csiphy0_timer_src", "csiphy0_timer" },
 		.clock_rate = { { 0 },
-				{ 300000000, 384000000, 400000000 },
-				{ 0 },	
+				{ 384000000, 400000000 },
+				{ 0 },
 				{ 300000000 } },
 		.reg = { "csiphy0" },
 		.interrupt = { "csiphy0" },
@@ -1974,7 +1975,8 @@ static const struct camss_subdev_resources csiphy_res_7150[] = {
 	{
 		.regulators = {
 			{ .supply = "vdda-phy", .init_load_uA = 0 },
-			{ .supply = "vdda-pll", .init_load_uA = 0 }
+			{ .supply = "vdda-pll", .init_load_uA = 0 },
+			{ .supply = "refgen", .init_load_uA = 0 }
 		},
 		.clock = { "csiphy1", "csiphy1_timer" },
 		.clock_rate = { { 300000000, 384000000, 400000000 },
@@ -1991,7 +1993,8 @@ static const struct camss_subdev_resources csiphy_res_7150[] = {
 	{
 		.regulators = {
 			{ .supply = "vdda-phy", .init_load_uA = 0 },
-			{ .supply = "vdda-pll", .init_load_uA = 0 }
+			{ .supply = "vdda-pll", .init_load_uA = 0 },
+			{ .supply = "refgen", .init_load_uA = 0 }
 		},
 		.clock = { "csiphy2", "csiphy2_timer" },
 		.clock_rate = { { 19200000, 300000000, 384000000, 400000000 },
@@ -2008,7 +2011,8 @@ static const struct camss_subdev_resources csiphy_res_7150[] = {
 	{
 		.regulators = {
 			{ .supply = "vdda-phy", .init_load_uA = 0 },
-			{ .supply = "vdda-pll", .init_load_uA = 0 }
+			{ .supply = "vdda-pll", .init_load_uA = 0 },
+			{ .supply = "refgen", .init_load_uA = 0 }
 		},
 		.clock = { "csiphy3", "csiphy3_timer_src", "csiphy3_timer", "cphy_rx_src" },
 		.clock_rate = { { 0 },
@@ -2084,10 +2088,10 @@ static const struct camss_subdev_resources vfe_res_7150[] = {
 				{ 0 },
 				{ 19200000, 80000000 },
 				{ 0 },
-				{ /*19200000, 380000000,*/ 510000000, 637000000, 760000000 },
-				{ /*19200000, 380000000,*/ 510000000, 637000000, 760000000 },
+				{ 510000000, 637000000, 760000000 },
+				{ 510000000, 637000000, 760000000 },
 				{ 0 },
-				{ 19200000, 300000000, 38400000, 400000000 },
+				{ 19200000, 300000000, 384000000, 400000000 },
 				{ 19200000, 75000000, 300000000, 384000000, 400000000 },
 				{ 19200000, 75000000, 300000000, 384000000, 400000000 },
 				{ 19200000, 150000000, 240000000, 320000000, 400000000, 480000000 },
@@ -2107,10 +2111,24 @@ static const struct camss_subdev_resources vfe_res_7150[] = {
 	/* VFE1 */
 	{
 		.regulators = {},
-		.clock = { "vfe1", "vfe1_src", "vfe1_axi"},
+		/*
+		 * cpas_ahb and the CAMNOC AXI clocks gate the register bus of
+		 * the whole camera complex, not just VFE0. Listing them only
+		 * on VFE0 means that using VFE1 on its own leaves that bus
+		 * unclocked: its registers read back as zero and the reset
+		 * times out as if the block had no power, which is exactly
+		 * what the second camera did.
+		 */
+		.clock = { "vfe1", "vfe1_src", "vfe1_axi",
+			   "slow_ahb_src", "cpas_ahb",
+			   "camnoc_axi_src", "camnoc_axi" },
 		.clock_rate = { { 19200000, 380000000, 510000000, 637000000, 760000000 },	/* ftbl_cam_cc_ife_0_clk_src */
 				{ 19200000, 380000000, 510000000, 637000000, 760000000 },	/* ftbl_cam_cc_ife_0_clk_src */
-				{ 0 } },
+				{ 0 },
+				{ 19200000, 80000000 },
+				{ 0 },
+				{ 19200000, 150000000, 240000000, 320000000, 400000000, 480000000 },
+				{ 19200000, 150000000, 240000000, 320000000, 400000000, 480000000 } },
 		.reg = { "vfe1" },
 		.interrupt = { "vfe1" },
 		.vfe = {
@@ -2126,9 +2144,16 @@ static const struct camss_subdev_resources vfe_res_7150[] = {
 	/* VFE2 (lite) */
 	{
 		.regulators = {},
-		.clock = { "vfe_lite", "vfe_lite_src", },
+		/* Same as VFE1: the register bus needs its clocks. */
+		.clock = { "vfe_lite", "vfe_lite_src",
+			   "slow_ahb_src", "cpas_ahb",
+			   "camnoc_axi_src", "camnoc_axi" },
 		.clock_rate = { { 19200000, 320000000, 400000000, 480000000, 600000000 },
-				{ 19200000, 320000000, 400000000, 480000000, 600000000 }, },
+				{ 19200000, 320000000, 400000000, 480000000, 600000000 },
+				{ 19200000, 80000000 },
+				{ 0 },
+				{ 19200000, 150000000, 240000000, 320000000, 400000000, 480000000 },
+				{ 19200000, 150000000, 240000000, 320000000, 400000000, 480000000 } },
 		.reg = { "vfe_lite" },
 		.interrupt = { "vfe_lite" },
 		.vfe = {
@@ -4959,6 +4984,7 @@ static int camss_parse_endpoint_node(struct device *dev,
 				     struct camss_async_subdev *csd)
 {
 	struct csiphy_lanes_cfg *lncfg = &csd->interface.csi2.lane_cfg;
+	struct camss *camss = dev_get_drvdata(dev);
 	struct v4l2_mbus_config_mipi_csi2 *mipi_csi2;
 	struct v4l2_fwnode_endpoint vep = { { 0 } };
 	unsigned int i;
@@ -4969,19 +4995,28 @@ static int camss_parse_endpoint_node(struct device *dev,
 		return ret;
 
 	/*
-	 * Most SoCs support both D-PHY and C-PHY standards, but currently only
-	 * D-PHY is supported in the driver.
+	 * Most SoCs support both D-PHY and C-PHY standards, but the driver has
+	 * the C-PHY lane setup for SM7150 only.
 	 */
-	if (vep.bus_type != V4L2_MBUS_CSI2_DPHY) {
+	if (vep.bus_type != V4L2_MBUS_CSI2_DPHY &&
+	    !(vep.bus_type == V4L2_MBUS_CSI2_CPHY &&
+	      camss->res->version == CAMSS_7150)) {
 		dev_err(dev, "Unsupported bus type %d\n", vep.bus_type);
 		return -EINVAL;
 	}
 
 	csd->interface.csiphy_id = vep.base.port;
+	csd->interface.csi2.bus_type = vep.bus_type;
 
 	mipi_csi2 = &vep.bus.mipi_csi2;
-	lncfg->clk.pos = mipi_csi2->clock_lane;
-	lncfg->clk.pol = mipi_csi2->lane_polarities[0];
+	/*
+	 * C-PHY embeds the clock in each three-wire trio, so there is no clock
+	 * lane to describe and the device tree carries no clock-lanes property.
+	 */
+	if (vep.bus_type == V4L2_MBUS_CSI2_DPHY) {
+		lncfg->clk.pos = mipi_csi2->clock_lane;
+		lncfg->clk.pol = mipi_csi2->lane_polarities[0];
+	}
 	lncfg->num_data = mipi_csi2->num_data_lanes;
 
 	lncfg->data = devm_kcalloc(dev,

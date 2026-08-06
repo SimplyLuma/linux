@@ -276,6 +276,16 @@ config VIDEO_IMX412
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx412.
 
+config VIDEO_IMX682
+	tristate "Sony IMX682 sensor support"
+	depends on OF_GPIO
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX682 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx682.
+
 config VIDEO_IMX415
 	tristate "Sony IMX415 sensor support"
 	depends on OF
@@ -786,6 +796,16 @@ config VIDEO_S5K5BAF
 	help
 	  This is a V4L2 sensor driver for Samsung S5K5BAF 2M
 	  camera sensor with an embedded SoC image signal processor.
+
+config VIDEO_S5K3T2
+	tristate "Samsung S5K3T2 sensor support"
+	depends on OF_GPIO
+	help
+	  This is a Video4Linux2 sensor driver for the Samsung
+	  S5K3T2 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3t2.
 
 config VIDEO_S5K6A3
 	tristate "Samsung S5K6A3 sensor support"

@@ -3844,6 +3844,8 @@
 					  "jpeg_enc",
 					  "lrme";
 
+			refgen-supply = <&refgen>;
+
 			power-domains = <&camcc IFE_0_GDSC>,
 					<&camcc IFE_1_GDSC>,
 					<&camcc TITAN_TOP_GDSC>,

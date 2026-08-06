@@ -183,6 +183,13 @@ static void __csid_configure_rx(struct csid_device *csid,
 	val = (lane_cnt - 1) << CSI2_RX_CFG0_NUM_ACTIVE_LANES;
 	val |= phy->lane_assign << CSI2_RX_CFG0_DL0_INPUT_SEL;
 	val |= phy->csiphy_id << CSI2_RX_CFG0_PHY_NUM_SEL;
+	/*
+	 * The receiver has to be told which physical layer it is decoding.
+	 * The vendor driver writes this as (lane_type & 1) << 24; mainline
+	 * never did, so it always decoded as D-PHY.
+	 */
+	if (csid->phy.bus_type == V4L2_MBUS_CSI2_CPHY)
+		val |= 1 << CSI2_RX_CFG0_PHY_TYPE_SEL;
 	writel_relaxed(val, csid->base + CSID_CSI2_RX_CFG0);
 
 	val = 1 << CSI2_RX_CFG1_PACKET_ECC_CORRECTION_EN;

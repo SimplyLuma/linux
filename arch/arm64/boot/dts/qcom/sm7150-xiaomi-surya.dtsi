@@ -7,6 +7,8 @@
 /dts-v1/;
 
 #include "sm7150-xiaomi-common.dtsi"
+#include <dt-bindings/clock/qcom,sm7150-camcc.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/sound/qcom,q6voice.h>
 
 / {
@@ -414,15 +416,129 @@
 };
 
 &cci0_i2c0 {
-	/* Sony IMX682 Main @ 50 */
+	/*
+	 * Focus actuator of the main camera module, at 0x0c on the sensor's bus.
+	 * The factory device tree only calls it a generic "qcom,actuator", but
+	 * the module's own firmware blob names it: actuatorName = dw9800. That
+	 * part is register-addressed like the DW9807 and unlike the DW9714, so
+	 * it needs the dw9807-vcm driver. Verified on the device: with the
+	 * DW9714 protocol the lens acknowledges everything and never moves.
+	 *
+	 * Its coil driver hangs off uw_ldo_ois_drv. That regulator was already
+	 * described here but had no consumer at all, so it sat disabled: the
+	 * chip acknowledged every position write and the lens never moved.
+	 */
+	dw9800: camera-lens@c {
+		compatible = "dongwoon,dw9807-vcm";
+		reg = <0x0c>;
+
+		vcc-supply = <&vreg_uw_ldo_ois_drv>;
+	};
+
+	/*
+	 * Main 64MP camera. The 0x50 that also answers on this bus is the
+	 * module's EEPROM, not the sensor.
+	 */
+	camera@1a {
+		compatible = "sony,imx682";
+		reg = <0x1a>;
+
+		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
+		standby-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_rear_default>;
+
+		lens-focus = <&dw9800>;
+
+		/*
+		 * Mounted a quarter turn from the display's natural (portrait)
+		 * orientation, facing away from the user. Without this the
+		 * preview comes out sideways, since userspace has no other way
+		 * to know how the module is soldered on.
+		 *
+		 * The factory device tree says sensor-position-roll = 90, but
+		 * that is measured the other way round: 90 was verified on the
+		 * device to leave the preview upside down, and 270 upright.
+		 */
+		rotation = <270>;
+		orientation = <1>;	/* back */
+
+		clocks = <&camcc CAMCC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAMCC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		dovdd-supply = <&vreg_l13a_1p8>;
+		avdd-supply = <&vreg_cam_avdd2>;
+		avdd2-supply = <&vreg_wide_ldo_avdd2>;
+		dvdd-supply = <&vreg_cam_dvdd2>;
+
+		port {
+			imx682_ep: endpoint {
+				remote-endpoint = <&csiphy0_ep>;
+				/*
+				 * The sensor is a C-PHY transmitter: its
+				 * CSI_SIGNALING_MODE (0x0111) reads 0x03,
+				 * which the MIPI CCS spec defines as CSI-2
+				 * C-PHY. These are three trios, not three
+				 * data lanes plus a clock.
+				 */
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <953600000>;
+			};
+		};
+	};
 };
 
 &cci0_i2c1 {
 	/* OmniVision ov02b1b Depth @ 50 */
+
+	/*
+	 * Front 20MP camera. The factory device tree puts it on cci-device 0 /
+	 * cci-master 1, i.e. this bus, sharing it with the depth sensor.
+	 */
+	camera@10 {
+		compatible = "samsung,s5k3t2";
+		reg = <0x10>;
+
+		reset-gpios = <&tlmm 23 GPIO_ACTIVE_LOW>;
+		/*
+		 * Picks whether this sensor or the ultrawide one drives
+		 * CSIPHY1. Both hang off the same pin.
+		 */
+		select-gpios = <&pm6150_gpios 3 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_default>;
+
+		/*
+		 * Factory says sensor-position-roll = 270, yaw = 0 (front).
+		 * Applying the same correction the rear sensor needed
+		 * (360 - roll) gives 90. NOT verified: this sensor has no
+		 * working link yet, so nobody has seen its preview. Check it
+		 * once it streams.
+		 */
+		rotation = <90>;
+		orientation = <0>;	/* front */
+
+		clocks = <&camcc CAMCC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAMCC_MCLK0_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		dovdd-supply = <&vreg_l13a_1p8>;
+		avdd-supply = <&vreg_cam_avdd1>;
+		avdd2-supply = <&vreg_camera_vdig>;
+
+		port {
+			s5k3t2_ep: endpoint {
+				remote-endpoint = <&csiphy1_ep>;
+				data-lanes = <0 1 2 3>;
+				link-frequencies = /bits/ 64 <896000000>;
+			};
+		};
+	};
 };
 
 &cci1_i2c0 {
-	/* Samsung S5K3T2 Front @ ? */
 	/* Sk Hynix Hi-259 Macro @ ? */
 	/* Sk Hynix Hi-1337 Ultrawide @ ? */
 };
@@ -466,7 +582,49 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
-	/* ovti,wl2866d (cam regulator) @ 28 */
+	/*
+	 * Camera PMIC. The camera sensors are not supplied by the SoC PMICs:
+	 * their DVDD/AVDD rails come from this chip. The voltages below are
+	 * the ones the downstream kernel programs for this board.
+	 */
+	pmic@28 {
+		compatible = "willsemi,wl2866d";
+		reg = <0x28>;
+
+		vin1-supply = <&vreg_s8c_1p35>;
+		vin2-supply = <&vreg_bob>;
+		enable-gpios = <&pm6150l_gpios 1 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			/* DVDD of the Hi-1337 ultrawide */
+			vreg_cam_dvdd1: dvdd1 {
+				regulator-name = "cam_dvdd1";
+				regulator-min-microvolt = <1110000>;
+				regulator-max-microvolt = <1110000>;
+			};
+
+			/* DVDD of the IMX682 main sensor */
+			vreg_cam_dvdd2: dvdd2 {
+				regulator-name = "cam_dvdd2";
+				regulator-min-microvolt = <1110000>;
+				regulator-max-microvolt = <1110000>;
+			};
+
+			/* AVDD shared by the front, macro, depth and ultrawide */
+			vreg_cam_avdd1: avdd1 {
+				regulator-name = "cam_avdd1";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* AVDD of the IMX682 main sensor */
+			vreg_cam_avdd2: avdd2 {
+				regulator-name = "cam_avdd2";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <2900000>;
+			};
+		};
+	};
 
 	tas2562: codec@4c { /* SPK */
 		compatible = "ti,tas2562";
@@ -803,4 +961,61 @@
 
 &wifi {
 	qcom,ath10k-calibration-variant = "xiaomi_surya";
+};
+
+&camss {
+	ports {
+		/* CSIPHY0: main IMX682 */
+		port@0 {
+			csiphy0_ep: endpoint {
+				/* C-PHY: no clock lane, the clock is in the trios */
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx682_ep>;
+			};
+		};
+
+		/* CSIPHY1: front S5K3T2, muxed with the ultrawide */
+		port@1 {
+			csiphy1_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&s5k3t2_ep>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio13";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		gpio-pins {
+			pins = "gpio23";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_rear_default: cam-rear-default-state {
+		mclk-pins {
+			pins = "gpio14";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		gpio-pins {
+			pins = "gpio25", "gpio66";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
 };
