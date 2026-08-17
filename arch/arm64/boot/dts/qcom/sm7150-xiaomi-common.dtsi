@@ -38,14 +38,31 @@
 		device-chemistry = "lithium-ion-polymer";
 
 		/*
-		 * Keep the maximum charging current conservative for now,
-		 * until we have thermal handling in the charging driver.
-		 * Downstream seems to have a upper limit of 3A.
+		 * Matches downstream's own upper limit of 3A. There's still
+		 * no thermal handling in the mainline charging driver, so
+		 * keep an eye on battery/PMIC temperature (info_carga.sh) if
+		 * you charge at the full 3A/15W for extended periods.
 		 */
-		constant-charge-current-max-microamp = <1500000>;
+		constant-charge-current-max-microamp = <3000000>;
 
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
+
+		/*
+		 * There was an ocv-capacity-table here, measured on this
+		 * phone's original battery in July 2026. The battery has since
+		 * been replaced, and a table is only ever valid for the cell it
+		 * was measured on: its percentage axis is anchored to that
+		 * cell's real measured capacity. Keeping it would report a
+		 * calibrated-looking percentage that is wrong for the new cell.
+		 *
+		 * Without a table qcom_qg_get_capacity() falls back to plain
+		 * linear interpolation of voltage_now between the design
+		 * minimum and maximum. That is crude and jumps around under
+		 * load, but it is honestly crude rather than confidently wrong,
+		 * and it is the right thing to run while a new calibration is
+		 * being measured.
+		 */
 	};
 
 	chosen {
@@ -601,12 +618,23 @@
 	connector {
 		compatible = "usb-c-connector";
 
-		power-role = "source";
+		op-sink-microwatt = <10000000>;
+		power-role = "dual";
 		data-role = "dual";
 		self-powered;
 
 		source-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
 			       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+
+		/*
+		 * No BQ2597x charge-pump driver/DT node exists yet, so this
+		 * board can only actually charge through the SMB5 5V path.
+		 * Advertising higher PPS/AVS voltages (e.g. 12V) makes TCPM
+		 * negotiate them, which SMB5 then rejects as an overvoltage
+		 * (USBIN reads 0V/0A) instead of falling back to 5V.
+		 */
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+			     PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
 
 		ports {
 			#address-cells = <1>;

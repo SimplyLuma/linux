@@ -106,6 +106,26 @@
 
 &battery {
 	charge-full-design-microamp-hours = <5160000>;
+
+	/*
+	 * Measured on this device with a single full discharge (4.7 h, 566 samples
+	 * 30 s apart, CPU pegged), pairing the IR-compensated OCV against charge
+	 * obtained by integrating the reported current. Without it the gauge falls
+	 * back to interpolating linearly between voltage-min/max-design, which for
+	 * a Li-ion cell is wrong where it matters most: at 3.68 V this cell had 8%
+	 * left and the linear model claimed 28%.
+	 *
+	 * 100% is charge termination at rest; 0% is where the phone shut down.
+	 * Taken between 32 and 52 degC, so it is declared at neither end of that.
+	 */
+	ocv-capacity-celsius = <25>;
+	ocv-capacity-table-0 = <4359467 100>, <4297247 95>, <4245243 90>,
+			       <4190931 85>, <4137044 80>, <4085408 75>,
+			       <4035377 70>, <3986195 65>, <3939826 60>,
+			       <3900698 55>, <3870600 50>, <3844828 45>,
+			       <3821301 40>, <3801150 35>, <3780796 30>,
+			       <3762045 25>, <3739337 20>, <3714180 15>,
+			       <3687610 10>, <3644253 5>,  <3390789 0>;
 };
 
 &cci0_i2c0 {
@@ -189,7 +209,22 @@
 		sound-name-prefix = "Left";
 	};
 
-	/* ti,bq25968 (charger) @ 65 */
+	/*
+	 * TI BQ25970 switched-cap charge pump ("fast charge" path). Only
+	 * kicks in for the proprietary Xiaomi HVDCP 3.0/3.5 handshake done
+	 * elsewhere (not by this driver) - the pump itself just converts
+	 * whatever high-voltage VBUS shows up into battery charge current.
+	 * Values below match the real board config (sdmmagpie-idp.dtsi in
+	 * the Halium/downstream kernel for this device).
+	 */
+	charge-pump@65 {
+		compatible = "ti,bq25970";
+		reg = <0x65>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <43 IRQ_TYPE_EDGE_FALLING>;
+		ti,sc-ovp-limit-microvolt = <12000000>;
+		ti,sc-ocp-limit-microamp = <3500000>;
+	};
 };
 
 &ipa {
