@@ -13,3 +13,4 @@ config INTERCONNECT_EXYNOS
 	  Generic interconnect driver for Samsung Exynos SoCs (e.g. Exynos3250,
 	  Exynos4210, Exynos4412, Exynos542x, Exynos5433).
 	  Choose Y here only if you build for such Samsung SoC.
+
