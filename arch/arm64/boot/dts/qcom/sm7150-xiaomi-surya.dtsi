@@ -155,14 +155,10 @@
 		};
 
 		/*
-		 * Audio de llamada por Bluetooth: el puerto SLIMBUS_7 del DSP en
-		 * un extremo y los puertos SCO del WCN3990 en el otro. Es el
-		 * camino que usa el firmware de fábrica.
-		 *
-		 * Hace falta porque la sesión CS-Voice no pasa por la CPU: va
-		 * del módem al DSP y de ahí a los amplificadores. La vía
-		 * estándar de Bluetooth necesitaría ese audio en PipeWire, y
-		 * ahí no está.
+		 * Bluetooth call audio: the DSP's SLIMBUS_7 port on one end and
+		 * the WCN3990's SCO ports on the other. The CS-Voice session
+		 * goes from the modem to the DSP and never crosses the CPU, so
+		 * the HCI path through PipeWire has no call audio to carry.
 		 */
 		slim7-rx-dai-link {
 			link-name = "SLIMBUS_7 Playback";
@@ -391,7 +387,19 @@
 	};
 };
 
+&bluetooth {
+	/*
+	 * The chip is a WCN3990: it reports ROM version 0x0201 and the factory
+	 * BTFM partition ships crbtfw21.tlv / crnv21.bin for it. As a wcn3998
+	 * btqca would ask for the "01" firmware pair instead.
+	 */
+	compatible = "qcom,wcn3990-bt";
+};
+
 &battery {
+	/* Downstream's upper limit. The charger driver has no thermal handling. */
+	constant-charge-current-max-microamp = <3000000>;
+
 	charge-full-design-microamp-hours = <5160000>;
 
 	/*
@@ -719,6 +727,10 @@
 			  "WCSS_PWR_REQ",
 			  "NC",
 			  "PL_EN"; /* GPIO_10 */
+};
+
+&pm6150_vib {
+	status = "okay";
 };
 
 &pm6150l_flash {

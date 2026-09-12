@@ -13,6 +13,7 @@
 #include <dt-bindings/clock/qcom,sm7150-gcc.h>
 #include <dt-bindings/clock/qcom,sm7150-videocc.h>
 #include <dt-bindings/dma/qcom-gpi.h>
+#include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include <dt-bindings/interconnect/qcom,osm-l3.h>
 #include <dt-bindings/interconnect/qcom,sm7150-rpmh.h>
@@ -779,6 +780,19 @@
 
 		adsp_mem: adsp@95700000 {
 			reg = <0x0 0x95700000 0x0 0x1e00000>;
+			no-map;
+		};
+		/*
+		 * Remote heap for the ADSP's static audio PD (FASTRPC_IOCTL_INIT_CREATE_STATIC,
+		 * assigned to LPASS and the ADSP heap VM). Downstream reserves 12 MiB; this pool
+	 * rounds every allocation up to a power of two and the audio PD asks 3 MiB
+	 * at a time on top of its initial heap, so give it 32.
+		 */
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			size = <0x0 0x2000000>;
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
 			no-map;
 		};
 
@@ -2666,6 +2680,8 @@
 					label = "adsp";
 
 					qcom,non-secure-domain;
+					memory-region = <&adsp_rpc_remote_heap_mem>;
+					qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
 
 					#address-cells = <1>;
 					#size-cells = <0>;

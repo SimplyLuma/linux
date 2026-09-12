@@ -38,31 +38,14 @@
 		device-chemistry = "lithium-ion-polymer";
 
 		/*
-		 * Matches downstream's own upper limit of 3A. There's still
-		 * no thermal handling in the mainline charging driver, so
-		 * keep an eye on battery/PMIC temperature (info_carga.sh) if
-		 * you charge at the full 3A/15W for extended periods.
+		 * Keep the maximum charging current conservative for now,
+		 * until we have thermal handling in the charging driver.
+		 * Downstream seems to have a upper limit of 3A.
 		 */
-		constant-charge-current-max-microamp = <3000000>;
+		constant-charge-current-max-microamp = <1500000>;
 
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
-
-		/*
-		 * There was an ocv-capacity-table here, measured on this
-		 * phone's original battery in July 2026. The battery has since
-		 * been replaced, and a table is only ever valid for the cell it
-		 * was measured on: its percentage axis is anchored to that
-		 * cell's real measured capacity. Keeping it would report a
-		 * calibrated-looking percentage that is wrong for the new cell.
-		 *
-		 * Without a table qcom_qg_get_capacity() falls back to plain
-		 * linear interpolation of voltage_now between the design
-		 * minimum and maximum. That is crude and jumps around under
-		 * load, but it is honestly crude rather than confidently wrong,
-		 * and it is the right thing to run while a new calibration is
-		 * being measured.
-		 */
 	};
 
 	chosen {
@@ -128,7 +111,7 @@
 		regulator-max-microvolt = <3700000>;
 	};
 
-	// S3A is really mx.lvl but it's there for supply map completeness sake.
+	/* S3A is really mx.lvl but it's there for supply map completeness sake. */
 	vreg_s3a_0p8: smpa3-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vreg_s3a_0p8";
@@ -249,7 +232,7 @@
 		vdda_usb_ss_dp_core:
 		vreg_l4a_0p88: ldo4 {
 			/*
-			 * Same story as vreg_l3c above: this is vdda-phy for the
+			 * Same story as vreg_l3c below: this is vdda-phy for the
 			 * CSIPHYs, nothing requests a voltage, and the rail sat at
 			 * 824000 despite being the 0.88V rail its name says it is.
 			 */
@@ -614,6 +597,10 @@
 	status = "okay";
 };
 
+&pm6150_qg_sdam {
+	status = "okay";
+};
+
 &pm6150_resin {
 	linux,code = <KEY_VOLUMEDOWN>;
 	status = "okay";
@@ -628,6 +615,7 @@
 	vdd-pdphy-supply = <&vdda_usb_hs_3p1>;
 	status = "okay";
 
+
 	connector {
 		compatible = "usb-c-connector";
 
@@ -640,8 +628,7 @@
 			       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
 
 		/*
-		 * No BQ2597x charge-pump driver/DT node exists yet, so this
-		 * board can only actually charge through the SMB5 5V path.
+		 * Only the SMB5 5V path charges from USB PD.
 		 * Advertising higher PPS/AVS voltages (e.g. 12V) makes TCPM
 		 * negotiate them, which SMB5 then rejects as an overvoltage
 		 * (USBIN reads 0V/0A) instead of falling back to 5V.
@@ -657,6 +644,13 @@
 				reg = <0>;
 				pm6150_role_switch_in: endpoint {
 					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				pm6150_typec_mux_in: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
 				};
 			};
 		};
@@ -942,14 +936,7 @@
 	status = "okay";
 
 	bluetooth: bluetooth {
-		/*
-		 * The chip is a WCN3990: it reports ROM version 0x0201 and the
-		 * factory BTFM partition ships crbtfw21.tlv / crnv21.bin for it.
-		 * Declaring it as a wcn3998 picks a different rom_ver formula in
-		 * btqca.c ((soc_ver & 0xf000) >> 7 instead of (soc_ver & 0xf00) >> 4),
-		 * which asks for the nonexistent-for-this-chip "01" firmware pair.
-		 */
-		compatible = "qcom,wcn3990-bt";
+		compatible = "qcom,wcn3998-bt";
 
 		vddio-supply = <&vreg_pmu_io>;
 		vddxo-supply = <&vreg_pmu_xo>;
@@ -981,17 +968,12 @@
 };
 
 &usb_1 {
-	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
 };
 
 &usb_1_dwc3 {
 	dr_mode = "otg";
 	usb-role-switch;
-	maximum-speed = "high-speed";
-	/* Remove USB3 phy */
-	phys = <&usb_1_hsphy>;
-	phy-names = "usb2-phy";
 };
 
 &usb_1_dwc3_hs {
@@ -1005,8 +987,15 @@
 	status = "okay";
 };
 
-&venus {
-	//status = "okay";
+&usb_1_qmpphy {
+	vdda-pll-supply = <&vdda_usb_ss_dp_1p2>;
+	vdda-phy-supply = <&vdda_usb_ss_dp_core>;
+	orientation-switch;
+	status = "okay";
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&pm6150_typec_mux_in>;
 };
 
 &wifi {
