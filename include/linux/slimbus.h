@@ -80,6 +80,11 @@ struct slim_device {
  * @driver: SLIMbus device drivers should initialize name and owner field of
  *	    this structure
  * @id_table: List of SLIMbus devices supported by this driver
+ * @laddr_optional: Stay bound when the device has no logical address yet,
+ *	instead of having the probe deferred. For devices that take their time
+ *	turning up on the bus: the driver keeps everything it registered, and
+ *	@device_status tells it when the address finally arrives. Drivers that
+ *	set this must check &slim_device.is_laddr_valid before any bus traffic.
  */
 
 struct slim_driver {
@@ -90,6 +95,7 @@ struct slim_driver {
 				 enum slim_device_status s);
 	struct device_driver		driver;
 	const struct slim_device_id	*id_table;
+	bool				laddr_optional;
 };
 #define to_slim_driver(d) container_of_const(d, struct slim_driver, driver)
 
@@ -140,6 +146,15 @@ struct slim_stream_config {
 	/* Max 32 ports per device */
 	unsigned long port_mask;
 	int direction;
+	/*
+	 * Optional overrides. Some devices (e.g. the WCN399x Bluetooth audio
+	 * interface) only move data on channels defined the way their vendor
+	 * driver defines them: pushed protocol with LPCM content, even at
+	 * rates an isochronous channel could carry. 0 keeps the automatic
+	 * choice, so existing users are unaffected.
+	 */
+	int prot;		/* enum slim_transport_protocol + 1, 0 = auto */
+	int data_fmt;		/* SLIM_CH_DATA_FMT_* + 1, 0 = default */
 };
 
 /*

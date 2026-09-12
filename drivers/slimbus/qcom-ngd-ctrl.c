@@ -87,6 +87,14 @@
 #define SLIM_ROOT_FREQ	24576000
 #define LADDR_RETRY	5
 
+/* Channel control operations in SLIM_USR_MC_CHAN_CTRL, as downstream */
+#define SLIM_CH_CTRL_REMOVE	2
+
+static bool remove_channels;
+module_param(remove_channels, bool, 0644);
+MODULE_PARM_DESC(remove_channels,
+		 "Tell the ADSP manager to remove a stream's channels when it is disabled");
+
 /* Per spec.max 40 bytes per received message */
 #define SLIM_MSGQ_BUF_LEN	40
 #define QCOM_SLIM_NGD_DESC_NUM	32
@@ -175,6 +183,21 @@ struct qcom_slim_ngd_ctrl {
 	int tx_tail;
 	int tx_head;
 	u32 ver;
+	/*
+	 * Set by the interrupt handler when the hardware reports that the
+	 * message it just sent was not accepted, so the transfer can fail
+	 * straight away instead of waiting out a reply that is never coming.
+	 */
+	int tx_err;
+	/*
+	 * Which SLIMBus hardware instance the ADSP should attach this NGD to.
+	 * Negative means "derive it from the NGD id", which is all a SoC with a
+	 * single SLIMBus needs. A SoC with more than one - sm7150 has an audio
+	 * instance and a separate one for the WCN399x's Bluetooth audio - has to
+	 * say which is which, because the NGD id only describes the register
+	 * block within a controller and both controllers use the same one.
+	 */
+	s32 hw_instance;
 };
 
 enum slimbus_mode_enum_type_v01 {
@@ -444,6 +467,51 @@ static const struct qmi_msg_handler qcom_slim_qmi_msg_handlers[] = {
 	{}
 };
 
+/*
+ * Ask the ADSP to confirm its framer is running on our instance. Downstream
+ * sends this whenever it suspects the bus is not being driven; mainline never
+ * sends it at all, and without a running framer the master will not enumerate
+ * the NGD, which leaves us able to talk to the manager but unable to address
+ * any other device.
+ */
+static int qcom_slim_qmi_check_framer_request(struct qcom_slim_ngd_ctrl *ctrl)
+{
+	struct slimbus_power_resp_msg_v01 resp = { { 0, 0 } };
+	struct qmi_txn txn;
+	int rc;
+
+	/* Only the SoCs that name their SLIMBus instance need this. */
+	if (ctrl->hw_instance < 0)
+		return 0;
+
+	rc = qmi_txn_init(ctrl->qmi.handle, &txn,
+			  slimbus_power_resp_msg_v01_ei, &resp);
+	if (rc < 0)
+		return rc;
+
+	rc = qmi_send_request(ctrl->qmi.handle, NULL, &txn,
+			      SLIMBUS_QMI_CHECK_FRAMER_STATUS_REQ, 0,
+			      NULL, NULL);
+	if (rc < 0) {
+		qmi_txn_cancel(&txn);
+		return rc;
+	}
+
+	rc = qmi_txn_wait(&txn, SLIMBUS_QMI_RESP_TOUT);
+	if (rc < 0)
+		return rc;
+
+	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
+		dev_err(ctrl->dev, "framer status request failed: 0x%x\n",
+			resp.resp.result);
+		return -EREMOTEIO;
+	}
+
+	dev_dbg(ctrl->dev, "framer confirmed running\n");
+
+	return 0;
+}
+
 static int qcom_slim_qmi_init(struct qcom_slim_ngd_ctrl *ctrl,
 			      bool apps_is_master)
 {
@@ -471,7 +539,10 @@ static int qcom_slim_qmi_init(struct qcom_slim_ngd_ctrl *ctrl,
 	}
 
 	/* Instance is 0 based */
-	req.instance = (ctrl->ngd->id >> 1);
+	if (ctrl->hw_instance >= 0)
+		req.instance = ctrl->hw_instance;
+	else
+		req.instance = (ctrl->ngd->id >> 1);
 	req.mode_valid = 1;
 
 	/* Mode indicates the role of the ADSP */
@@ -487,6 +558,9 @@ static int qcom_slim_qmi_init(struct qcom_slim_ngd_ctrl *ctrl,
 		dev_err(ctrl->dev, "failed to select h/w instance\n");
 		goto qmi_select_instance_failed;
 	}
+
+	/* Not fatal: report it and carry on, the bus may still come up. */
+	qcom_slim_qmi_check_framer_request(ctrl);
 
 	return 0;
 
@@ -775,11 +849,70 @@ static irqreturn_t qcom_slim_ngd_interrupt(int irq, void *d)
 		(stat & NGD_INT_MSG_TX_INVAL) || (stat & NGD_INT_DEV_ERR) ||
 		(stat & NGD_INT_TX_NACKED_2)) {
 		dev_err(ctrl->dev, "Error Interrupt received 0x%x\n", stat);
+
+		/*
+		 * Record it, so the transfer in flight can give up rather than
+		 * wait out a reply that will never arrive. The message was
+		 * rejected: the answer is already known.
+		 */
+		WRITE_ONCE(ctrl->tx_err,
+			   stat & NGD_INT_MSG_TX_INVAL ? -EINVAL : -EIO);
 	}
 
 	writel(stat, base + NGD_INT_CLR);
 
 	return IRQ_HANDLED;
+}
+
+static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl);
+
+/*
+ * The NGD can be left without a logical address of its own - after a bus
+ * reconfiguration, or simply because the master never got round to enumerating
+ * it. While that is the case it can still exchange user messages with the
+ * manager, but anything addressed to another device on the bus goes out and is
+ * never answered, so every transfer times out.
+ *
+ * Downstream checks this before every transfer and powers the NGD back up when
+ * the address is gone; do the same.
+ */
+static int qcom_slim_ngd_check_hw_status(struct qcom_slim_ngd_ctrl *ctrl)
+{
+	u32 status;
+	int ret;
+
+	/* Same race as in runtime_resume: the NGD may already be gone. */
+	if (!ctrl->ngd)
+		return -ENODEV;
+
+	status = readl_relaxed(ctrl->ngd->base + NGD_STATUS);
+
+	if (status & NGD_LADDR)
+		return 0;
+
+	dev_dbg(ctrl->dev, "NGD has no logical address (status 0x%x), powering up\n",
+		status);
+
+	/*
+	 * Powering up on its own is not enough to get the address back: the
+	 * master only enumerates us once it has confirmed its framer is
+	 * running, so ask again here rather than only at bring-up.
+	 */
+	if (ctrl->qmi.handle)
+		qcom_slim_qmi_check_framer_request(ctrl);
+
+	ret = qcom_slim_ngd_power_up(ctrl);
+	if (ret)
+		return ret;
+
+	status = readl_relaxed(ctrl->ngd->base + NGD_STATUS);
+	if (!(status & NGD_LADDR)) {
+		dev_dbg(ctrl->dev, "still no logical address (status 0x%x)\n",
+			status);
+		return -EREMOTEIO;
+	}
+
+	return 0;
 }
 
 static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
@@ -804,6 +937,10 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 
 	if (txn->dt == SLIM_MSG_DEST_ENUMADDR)
 		return -EPROTONOSUPPORT;
+
+	ret = qcom_slim_ngd_check_hw_status(ctrl);
+	if (ret)
+		return ret;
 
 	if (txn->msg->num_bytes > SLIM_MSGQ_BUF_LEN ||
 			txn->rl > SLIM_MSGQ_BUF_LEN) {
@@ -885,6 +1022,8 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
 
 	mutex_lock(&ctrl->tx_lock);
+	ctrl->tx_err = 0;
+
 	ret = qcom_slim_ngd_tx_msg_post(ctrl, pbuf, txn->rl);
 	if (ret) {
 		mutex_unlock(&ctrl->tx_lock);
@@ -897,6 +1036,20 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 					txn->mt);
 		mutex_unlock(&ctrl->tx_lock);
 		return -ETIMEDOUT;
+	}
+
+	/*
+	 * The hardware raises its error interrupt as the message goes out, so
+	 * by the time the send is confirmed we already know whether it was
+	 * accepted. If it was NACKed there is no reply coming, and returning
+	 * an error here stops the core from waiting for one: on a bus that is
+	 * NACKing everything that is the difference between failing in
+	 * microseconds and burning a second on every single message.
+	 */
+	ret = READ_ONCE(ctrl->tx_err);
+	if (ret) {
+		mutex_unlock(&ctrl->tx_lock);
+		return ret;
 	}
 
 	if (usr_msg) {
@@ -1084,6 +1237,90 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 	}
 
 	return ret;
+}
+
+/*
+ * Disabling a stream has to take its channels out of the frame in the ADSP's
+ * manager. The core does that with BEGIN_RECONFIGURATION, NEXT_DEACTIVATE and
+ * NEXT_REMOVE_CHANNEL, and RECONFIGURE_NOW, but qcom_slim_ngd_xfer_msg() drops
+ * those - a satellite does not send core reconfiguration messages - so the
+ * manager never hears that the channels are gone. Downstream asks it with
+ * user messages instead: CHAN_CTRL(REMOVE) for the channels, then
+ * RECONFIG_NOW, mirroring what qcom_slim_ngd_enable_stream() does to define
+ * and activate them.
+ *
+ * Seen on a Xiaomi POCO X3 NFC (sm7150): a call carried over SLIMbus to the
+ * Bluetooth chip, moved to the loudspeaker and back, returns mute in both
+ * directions. Off by default while it is being tested.
+ */
+static int qcom_slim_ngd_disable_stream(struct slim_stream_runtime *rt)
+{
+	struct slim_device *sdev = rt->dev;
+	struct slim_controller *ctrl = sdev->ctrl;
+	struct slim_val_inf msg =  {0};
+	u8 wbuf[SLIM_MSGQ_BUF_LEN];
+	u8 rbuf[SLIM_MSGQ_BUF_LEN];
+	struct slim_msg_txn txn = {0,};
+	int i, ret;
+
+	if (!remove_channels)
+		return 0;
+
+	txn.mt = SLIM_MSG_MT_DEST_REFERRED_USER;
+	txn.dt = SLIM_MSG_DEST_LOGICALADDR;
+	txn.la = SLIM_LA_MGR;
+	txn.ec = 0;
+	txn.msg = &msg;
+	txn.msg->num_bytes = 0;
+	txn.msg->wbuf = wbuf;
+	txn.msg->rbuf = rbuf;
+
+	/* Only the last 5 bits of the logical address fit, as downstream */
+	wbuf[txn.msg->num_bytes++] = SLIM_CH_CTRL_REMOVE << 6 |
+				     (sdev->laddr & 0x1f);
+	ret = slim_alloc_txn_tid(ctrl, &txn);
+	if (ret) {
+		dev_err(&sdev->dev, "Fail to allocate TID\n");
+		return -ENXIO;
+	}
+	wbuf[txn.msg->num_bytes++] = txn.tid;
+	for (i = 0; i < rt->num_ports; i++)
+		wbuf[txn.msg->num_bytes++] = rt->ports[i].ch.id;
+
+	txn.mc = SLIM_USR_MC_CHAN_CTRL;
+	txn.rl = txn.msg->num_bytes + 4;
+	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
+	if (ret) {
+		slim_free_txn_tid(ctrl, &txn);
+		dev_err(&sdev->dev, "TX timed out:MC:0x%x,mt:0x%x", txn.mc,
+				txn.mt);
+		return ret;
+	}
+
+	txn.mc = SLIM_USR_MC_RECONFIG_NOW;
+	txn.msg->num_bytes = 2;
+	wbuf[1] = sdev->laddr;
+	txn.rl = txn.msg->num_bytes + 4;
+
+	ret = slim_alloc_txn_tid(ctrl, &txn);
+	if (ret) {
+		dev_err(ctrl->dev, "Fail to allocate TID\n");
+		return ret;
+	}
+
+	wbuf[0] = txn.tid;
+	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
+	if (ret) {
+		slim_free_txn_tid(ctrl, &txn);
+		dev_err(&sdev->dev, "TX timed out:MC:0x%x,mt:0x%x", txn.mc,
+				txn.mt);
+		return ret;
+	}
+
+	dev_dbg(&sdev->dev, "removed %d channel(s) from the manager, first %d\n",
+		 rt->num_ports, rt->num_ports ? rt->ports[0].ch.id : -1);
+
+	return 0;
 }
 
 static int qcom_slim_ngd_get_laddr(struct slim_controller *ctrl,
@@ -1310,8 +1547,29 @@ static int qcom_slim_ngd_runtime_resume(struct device *dev)
 	if (!ctrl->qmi.handle)
 		return 0;
 
-	if (ctrl->state >= QCOM_SLIM_NGD_CTRL_ASLEEP)
+	/*
+	 * The NGD is freed and cleared on remove and on subsystem restart,
+	 * but the worker that brings the bus up can still be queued and will
+	 * resume us afterwards. Powering up then walks a pointer that is
+	 * already gone.
+	 *
+	 * Seen as a NULL dereference here with the worker in the backtrace,
+	 * after a burst of bus traffic - enough of it and the phone reboots.
+	 */
+	if (!ctrl->ngd)
+		return 0;
+
+	if (ctrl->state >= QCOM_SLIM_NGD_CTRL_ASLEEP) {
+		/*
+		 * Suspending drops the NGD's enumeration, and the master only
+		 * hands the logical address back once it has confirmed its
+		 * framer is running. Without asking, the bus comes back up but
+		 * every message addressed to another device on it goes
+		 * unanswered.
+		 */
+		qcom_slim_qmi_check_framer_request(ctrl);
 		ret = qcom_slim_ngd_power_up(ctrl);
+	}
 	if (ret) {
 		/* Did SSR cause this power up failure */
 		if (ctrl->state != QCOM_SLIM_NGD_CTRL_DOWN)
@@ -1544,8 +1802,18 @@ static int of_qcom_slim_ngd_register(struct device *parent,
 
 		ret = platform_device_add(ngd->pdev);
 		if (ret) {
+			of_node_put(ngd->pdev->dev.of_node);
+			ngd->pdev->dev.of_node = NULL;
 			platform_device_put(ngd->pdev);
 			kfree(ngd);
+			/*
+			 * ctrl->ngd was published above and everything that
+			 * looks at it - qcom_slim_ngd_runtime_resume() among
+			 * others - only checks it for NULL. Leaving it pointing
+			 * at the block just freed turns a failed register into
+			 * a use-after-free later on.
+			 */
+			ctrl->ngd = NULL;
 			return ret;
 		}
 		ngd->base = ctrl->base + ngd->id * data->offset +
@@ -1561,7 +1829,19 @@ static void qcom_slim_ngd_unregister(struct qcom_slim_ngd_ctrl *ctrl)
 {
 	struct qcom_slim_ngd *ngd = ctrl->ngd;
 
-	platform_device_del(ngd->pdev);
+	if (!ngd)
+		return;
+
+	/*
+	 * of_qcom_slim_ngd_register() created this device from the controller
+	 * probe, so the controller is where it is destroyed: unregistering
+	 * runs the NGD's remove() and its release drops the of_node reference
+	 * taken at registration. Only deleting it left the device and this
+	 * wrapper behind, and the next insmod failed with -EEXIST.
+	 */
+	platform_device_unregister(ngd->pdev);
+	kfree(ngd);
+	ctrl->ngd = NULL;
 }
 
 static int qcom_slim_ngd_probe(struct platform_device *pdev)
@@ -1592,6 +1872,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct qcom_slim_ngd_ctrl *ctrl;
+	u32 hw_instance;
 	int irq;
 	int ret;
 	struct pdr_service *pds;
@@ -1616,6 +1897,11 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "request IRQ failed\n");
 
+	if (of_property_read_u32(dev->of_node, "qcom,slim-hw-instance", &hw_instance))
+		ctrl->hw_instance = -1;
+	else
+		ctrl->hw_instance = hw_instance;
+
 	ctrl->dev = dev;
 	ctrl->framer.rootfreq = SLIM_ROOT_FREQ >> 3;
 	ctrl->framer.superfreq =
@@ -1625,6 +1911,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 	ctrl->ctrl.clkgear = SLIM_MAX_CLK_GEAR;
 	ctrl->ctrl.get_laddr = qcom_slim_ngd_get_laddr;
 	ctrl->ctrl.enable_stream = qcom_slim_ngd_enable_stream;
+	ctrl->ctrl.disable_stream = qcom_slim_ngd_disable_stream;
 	ctrl->ctrl.xfer_msg = qcom_slim_ngd_xfer_msg;
 	ctrl->ctrl.wakeup = NULL;
 	ctrl->state = QCOM_SLIM_NGD_CTRL_DOWN;
@@ -1687,6 +1974,14 @@ static void qcom_slim_ngd_ctrl_remove(struct platform_device *pdev)
 	pdr_handle_release(ctrl->pdr);
 	qcom_unregister_ssr_notifier(ctrl->notifier, &ctrl->nb);
 
+	/*
+	 * ngd_up_work runs on the system workqueue, so destroy_workqueue()
+	 * below does not wait for it. The NGD child may never have bound,
+	 * in which case its remove() never ran and a queued ngd_up_work
+	 * would outlive this module.
+	 */
+	cancel_work_sync(&ctrl->ngd_up_work);
+
 	qcom_slim_ngd_unregister(ctrl);
 
 	destroy_workqueue(ctrl->mwq);
@@ -1698,12 +1993,26 @@ static void qcom_slim_ngd_remove(struct platform_device *pdev)
 
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
+
+	/*
+	 * ngd_up_work runs on the system workqueue (schedule_work()), not on
+	 * ctrl->mwq, so destroying that workqueue does not wait for it. One
+	 * already queued, or sleeping on its wait for qmi_up, holds a function
+	 * pointer into this module; unloading while it is pending jumps into
+	 * freed module text.
+	 */
+	cancel_work_sync(&ctrl->ngd_up_work);
+
 	qcom_slim_ngd_enable(ctrl, false);
 	qcom_slim_ngd_exit_dma(ctrl);
 	qcom_slim_ngd_qmi_svc_event_deinit(&ctrl->qmi);
 
-	kfree(ctrl->ngd);
-	ctrl->ngd = NULL;
+	/*
+	 * ctrl->ngd is NOT freed here: this is the remove() of the very device
+	 * it holds, and the controller probe that created it is the one that
+	 * has to unregister it. Freeing it here also left ctrl->ngd dangling
+	 * for the controller remove() that runs right after.
+	 */
 }
 
 static int __maybe_unused qcom_slim_ngd_runtime_idle(struct device *dev)

@@ -146,6 +146,18 @@ int qcom_snd_parse_of(struct snd_soc_card *card)
 				link->no_pcm = 1;
 				link->ignore_pmdown_time = 1;
 			}
+		} else if (of_property_read_bool(np, "qcom,dpcm-backend")) {
+			/*
+			 * A backend with nothing on the far side. The DSP's
+			 * voice record and playback ports are like this: they
+			 * exist inside the DSP, so there is no codec to name,
+			 * but they still have to be backends or no frontend
+			 * can be routed to them.
+			 */
+			link->codecs	 = &snd_soc_dummy_dlc;
+			link->num_codecs = 1;
+			link->no_pcm = 1;
+			link->ignore_pmdown_time = 1;
 		} else {
 			/* DPCM frontend */
 			link->codecs	 = &snd_soc_dummy_dlc;

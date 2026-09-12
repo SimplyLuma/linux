@@ -929,7 +929,14 @@
 	status = "okay";
 
 	bluetooth: bluetooth {
-		compatible = "qcom,wcn3998-bt";
+		/*
+		 * The chip is a WCN3990: it reports ROM version 0x0201 and the
+		 * factory BTFM partition ships crbtfw21.tlv / crnv21.bin for it.
+		 * Declaring it as a wcn3998 picks a different rom_ver formula in
+		 * btqca.c ((soc_ver & 0xf000) >> 7 instead of (soc_ver & 0xf00) >> 4),
+		 * which asks for the nonexistent-for-this-chip "01" firmware pair.
+		 */
+		compatible = "qcom,wcn3990-bt";
 
 		vddio-supply = <&vreg_pmu_io>;
 		vddxo-supply = <&vreg_pmu_xo>;

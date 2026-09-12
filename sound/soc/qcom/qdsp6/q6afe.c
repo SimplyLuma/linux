@@ -22,12 +22,23 @@
 #include <sound/pcm_params.h>
 #include "q6dsp-errno.h"
 #include "q6core.h"
+#include "q6dsp-common.h"
 #include "q6afe.h"
 
 /* AFE CMDs */
 #define AFE_PORT_CMD_DEVICE_START	0x000100E5
 #define AFE_PORT_CMD_DEVICE_STOP	0x000100E6
 #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
+#define AFE_PORT_CMD_SET_PARAM_V3	0x000100FA
+
+/*
+ * How much the vendor sends as the pseudo port configuration: its own port
+ * config union, 204 bytes, of which only the first 16 are the pseudo port
+ * structure and the rest is zeroes. Ours is smaller, so to send the same
+ * amount the payload has to be padded out to the vendor's size.
+ */
+#define AFE_VENDOR_PORT_CFG_SIZE	204
+
 #define AFE_SVC_CMD_SET_PARAM		0x000100f3
 #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
 #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
@@ -120,6 +131,19 @@
 #define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_RX      0x400c
 /* SLIMbus Tx port on channel 6. */
 #define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_TX      0x400d
+#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX      0x400e
+#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX      0x400f
+/*
+ * Pseudo ports. They have no hardware behind them: the DSP copies the voice
+ * stream into 0x8003/0x8004 so the CPU can read the call, and mixes whatever
+ * arrives on 0x8005 into the uplink. Despite that, they are configured and
+ * started like any other port (AFE_PARAM_ID_PSEUDO_PORT_CONFIG plus the usual
+ * device start); the dedicated AFE_PSEUDOPORT_CMD_START has no callers in the
+ * vendor stack.
+ */
+#define AFE_PORT_ID_VOICE_RECORD_RX              0x8003
+#define AFE_PORT_ID_VOICE_RECORD_TX              0x8004
+#define AFE_PORT_ID_VOICE_PLAYBACK_TX            0x8005
 #define AFE_PORT_ID_PRIMARY_MI2S_RX         0x1000
 #define AFE_PORT_ID_PRIMARY_MI2S_TX         0x1001
 #define AFE_PORT_ID_SECONDARY_MI2S_RX       0x1002
@@ -418,6 +442,28 @@ struct afe_port_cmd_set_param_v2 {
 	u32 mem_map_handle;
 } __packed;
 
+/*
+ * The vendor sends its port parameters with v3 of the command: the port id and
+ * the memory header are laid out differently and each parameter carries an
+ * instance id. Its traces show v3 for every port, ours have always used v2.
+ */
+struct afe_port_cmd_set_param_v3 {
+	u16 port_id;
+	u16 reserved;
+	u32 payload_address_lsw;
+	u32 payload_address_msw;
+	u32 mem_map_handle;
+	u32 payload_size;
+} __packed;
+
+struct afe_port_param_data_v3 {
+	u32 module_id;
+	u16 instance_id;
+	u16 reserved;
+	u32 param_id;
+	u32 param_size;
+} __packed;
+
 struct afe_param_id_hdmi_multi_chan_audio_cfg {
 	u32 hdmi_cfg_minor_version;
 	u16 datatype;
@@ -606,6 +652,19 @@ struct afe_param_id_usb_audio_svc_interval {
 	u32	svc_interval;
 } __packed;
 
+#define AFE_PARAM_ID_PSEUDO_PORT_CONFIG	0x00010219
+#define AFE_API_VERSION_PSEUDO_PORT_CONFIG	0x1
+#define AFE_PSEUDOPORT_TIMING_MODE_TIMER	0x1
+
+struct afe_param_id_pseudo_port_cfg {
+	u32	cfg_minor_version;
+	u16	bit_width;
+	u16	num_channels;
+	u16	data_format;	/* 0 = linear PCM */
+	u16	timing_mode;
+	u32	sample_rate;
+} __packed;
+
 union afe_port_config {
 	struct afe_param_id_hdmi_multi_chan_audio_cfg hdmi_multi_ch;
 	struct afe_param_id_slimbus_cfg           slim_cfg;
@@ -613,6 +672,7 @@ union afe_port_config {
 	struct afe_param_id_tdm_cfg	tdm_cfg;
 	struct afe_param_id_cdc_dma_cfg	dma_cfg;
 	struct afe_param_id_usb_cfg usb_cfg;
+	struct afe_param_id_pseudo_port_cfg pseudo_cfg;
 } __packed;
 
 
@@ -687,6 +747,8 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				SLIMBUS_5_RX, 1, 1},
 	[SLIMBUS_6_RX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_RX,
 				SLIMBUS_6_RX, 1, 1},
+	[SLIMBUS_7_RX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX,
+				SLIMBUS_7_RX, 1, 1},
 	[SLIMBUS_0_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_0_TX,
 				SLIMBUS_0_TX, 0, 1},
 	[SLIMBUS_1_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_1_TX,
@@ -701,6 +763,14 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				SLIMBUS_5_TX, 0, 1},
 	[SLIMBUS_6_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_TX,
 				SLIMBUS_6_TX, 0, 1},
+	[SLIMBUS_7_TX] = { AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX,
+				SLIMBUS_7_TX, 0, 1},
+	[VOICE_RECORD_RX] = { AFE_PORT_ID_VOICE_RECORD_RX,
+				VOICE_RECORD_RX, 0, 1},
+	[VOICE_RECORD_TX] = { AFE_PORT_ID_VOICE_RECORD_TX,
+				VOICE_RECORD_TX, 0, 1},
+	[VOICE_PLAYBACK_TX] = { AFE_PORT_ID_VOICE_PLAYBACK_TX,
+				VOICE_PLAYBACK_TX, 1, 1},
 	[PRIMARY_MI2S_RX] = { AFE_PORT_ID_PRIMARY_MI2S_RX,
 				PRIMARY_MI2S_RX, 1, 1},
 	[PRIMARY_MI2S_TX] = { AFE_PORT_ID_PRIMARY_MI2S_TX,
@@ -982,6 +1052,7 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		}
 		switch (res->opcode) {
 		case AFE_PORT_CMD_SET_PARAM_V2:
+		case AFE_PORT_CMD_SET_PARAM_V3:
 		case AFE_PORT_CMD_DEVICE_STOP:
 		case AFE_PORT_CMD_DEVICE_START:
 		case AFE_SVC_CMD_SET_PARAM:
@@ -1132,24 +1203,30 @@ static int q6afe_port_set_param(struct q6afe_port *port, void *data,
 static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
 				   int param_id, int module_id, int psize)
 {
+	bool v3 = q6dsp_is_sm7150();
+	struct afe_port_cmd_set_param_v3 *param3;
+	struct afe_port_param_data_v3 *pdata3;
 	struct afe_port_cmd_set_param_v2 *param;
 	struct afe_port_param_data_v2 *pdata;
 	struct q6afe *afe = port->afe;
 	struct apr_pkt *pkt;
 	u16 port_id = port->id;
-	int ret, pkt_size = APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata) + psize;
+	int ret, opcode, pkt_size;
 	void *pl;
+
+	if (v3) {
+		opcode = AFE_PORT_CMD_SET_PARAM_V3;
+		pkt_size = APR_HDR_SIZE + sizeof(*param3) + sizeof(*pdata3) + psize;
+	} else {
+		opcode = AFE_PORT_CMD_SET_PARAM_V2;
+		pkt_size = APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata) + psize;
+	}
 
 	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
 	if (!p)
 		return -ENOMEM;
 
 	pkt = p;
-	param = p + APR_HDR_SIZE;
-	pdata = p + APR_HDR_SIZE + sizeof(*param);
-	pl = p + APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata);
-	memcpy(pl, data, psize);
-
 	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 					   APR_HDR_LEN(APR_HDR_SIZE),
 					   APR_PKT_VER);
@@ -1157,18 +1234,30 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
 	pkt->hdr.src_port = 0;
 	pkt->hdr.dest_port = 0;
 	pkt->hdr.token = port->token;
-	pkt->hdr.opcode = AFE_PORT_CMD_SET_PARAM_V2;
+	pkt->hdr.opcode = opcode;
 
-	param->port_id = port_id;
-	param->payload_size = sizeof(*pdata) + psize;
-	param->payload_address_lsw = 0x00;
-	param->payload_address_msw = 0x00;
-	param->mem_map_handle = 0x00;
-	pdata->module_id = module_id;
-	pdata->param_id = param_id;
-	pdata->param_size = psize;
+	if (v3) {
+		param3 = p + APR_HDR_SIZE;
+		pdata3 = p + APR_HDR_SIZE + sizeof(*param3);
+		pl = p + APR_HDR_SIZE + sizeof(*param3) + sizeof(*pdata3);
+		param3->port_id = port_id;
+		param3->payload_size = sizeof(*pdata3) + psize;
+		pdata3->module_id = module_id;
+		pdata3->param_id = param_id;
+		pdata3->param_size = psize;
+	} else {
+		param = p + APR_HDR_SIZE;
+		pdata = p + APR_HDR_SIZE + sizeof(*param);
+		pl = p + APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata);
+		param->port_id = port_id;
+		param->payload_size = sizeof(*pdata) + psize;
+		pdata->module_id = module_id;
+		pdata->param_id = param_id;
+		pdata->param_size = psize;
+	}
+	memcpy(pl, data, psize);
 
-	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_SET_PARAM_V2);
+	ret = afe_apr_send_pkt(afe, pkt, port, opcode);
 	if (ret)
 		dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
 		       port_id, ret);
@@ -1274,6 +1363,91 @@ int q6afe_port_set_sysclk(struct q6afe_port *port, int clk_id,
 }
 EXPORT_SYMBOL_GPL(q6afe_port_set_sysclk);
 
+/*
+ * Pseudo ports use the standard config + device start/stop flow, but their
+ * config payload must be sized exactly (the vendor stack never sends the
+ * whole union for them).
+ */
+static bool q6afe_port_is_pseudo(int port_id)
+{
+	return port_id == AFE_PORT_ID_VOICE_RECORD_RX ||
+	       port_id == AFE_PORT_ID_VOICE_RECORD_TX ||
+	       port_id == AFE_PORT_ID_VOICE_PLAYBACK_TX;
+}
+
+/*
+ * The AFE topology of the in-call injection port.
+ *
+ * The factory stack was caught doing this and nothing else different: for the
+ * injection port 0x8005 it looks a topology up in ACDB and sets it (0x112fc on
+ * the reference device), while for the record ports it finds none and sets
+ * none. That matches exactly what we see here - the record taps work, and the
+ * injection is accepted and consumed but never mixed into the uplink.
+ *
+ * There is no ACDB on this side, so the value is a module parameter; 0 keeps
+ * the previous behaviour of not sending it at all.
+ */
+#define AFE_PARAM_ID_SET_TOPOLOGY	0x0001025A
+#define AFE_API_VERSION_TOPOLOGY_V1	0x1
+
+struct afe_param_id_set_topology_cfg {
+	u32 minor_version;
+	u32 topology_id;
+} __packed;
+
+static const uint playback_topology = 0x000112fc;
+
+static int q6afe_pseudo_port_set_topology(struct q6afe_port *port)
+{
+	struct afe_param_id_set_topology_cfg topology;
+
+	if (port->id != AFE_PORT_ID_VOICE_PLAYBACK_TX || !playback_topology)
+		return 0;
+
+	topology.minor_version = AFE_API_VERSION_TOPOLOGY_V1;
+	topology.topology_id = playback_topology;
+
+	return q6afe_port_set_param_v2(port, &topology,
+				       AFE_PARAM_ID_SET_TOPOLOGY,
+				       AFE_MODULE_AUDIO_DEV_INTERFACE,
+				       sizeof(topology));
+}
+
+/*
+ * The hardware delay of the in-call injection port.
+ *
+ * The factory stack sends this for every port and the injection one gets a
+ * real value out of ACDB (474 us on the reference device, while the record
+ * ports get zero). It is how the DSP lines the injected stream up with the
+ * vocoder, and it was the only parameter of the three it sends that we were
+ * not sending at all.
+ */
+#define AFE_PARAM_ID_DEVICE_HW_DELAY		0x00010243
+#define AFE_API_VERSION_DEVICE_HW_DELAY		0x1
+
+struct afe_param_id_device_hw_delay_cfg {
+	u32 minor_version;
+	u32 delay_in_us;
+} __packed;
+
+static const uint playback_hw_delay_us = 474;
+
+static int q6afe_pseudo_port_set_hw_delay(struct q6afe_port *port)
+{
+	struct afe_param_id_device_hw_delay_cfg delay;
+
+	if (port->id != AFE_PORT_ID_VOICE_PLAYBACK_TX || !playback_hw_delay_us)
+		return 0;
+
+	delay.minor_version = AFE_API_VERSION_DEVICE_HW_DELAY;
+	delay.delay_in_us = playback_hw_delay_us;
+
+	return q6afe_port_set_param_v2(port, &delay,
+				       AFE_PARAM_ID_DEVICE_HW_DELAY,
+				       AFE_MODULE_AUDIO_DEV_INTERFACE,
+				       sizeof(delay));
+}
+
 /**
  * q6afe_port_stop() - Stop a afe port
  *
@@ -1336,6 +1510,10 @@ void q6afe_slim_port_prepare(struct q6afe_port *port,
 	union afe_port_config *pcfg = &port->port_cfg;
 
 	pcfg->slim_cfg.sb_cfg_minor_version = AFE_API_VERSION_SLIMBUS_CONFIG;
+	/* The Bluetooth chip hangs off the second SLIMbus block. */
+	if (port->id == AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX ||
+	    port->id == AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX)
+		pcfg->slim_cfg.slimbus_dev_id = 1;
 	pcfg->slim_cfg.sample_rate = cfg->sample_rate;
 	pcfg->slim_cfg.bit_width = cfg->bit_width;
 	pcfg->slim_cfg.num_channels = cfg->num_channels;
@@ -1663,6 +1841,28 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 		dma_cfg->active_channels_mask = (1 << cfg->num_channels) - 1;
 }
 EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
+
+/**
+ * q6afe_pseudo_port_prepare() - Prepare a voice record/playback pseudo port
+ *
+ * @port: Instance of afe port
+ * @num_channels: number of channels
+ * @sample_rate: sample rate
+ */
+void q6afe_pseudo_port_prepare(struct q6afe_port *port, int num_channels,
+			       int sample_rate)
+{
+	struct afe_param_id_pseudo_port_cfg *cfg = &port->port_cfg.pseudo_cfg;
+
+	cfg->cfg_minor_version = AFE_API_VERSION_PSEUDO_PORT_CONFIG;
+	cfg->bit_width = 16;	/* the only width the DSP supports here */
+	cfg->num_channels = num_channels;
+	cfg->data_format = 0;
+	cfg->timing_mode = AFE_PSEUDOPORT_TIMING_MODE_TIMER;
+	cfg->sample_rate = sample_rate;
+}
+EXPORT_SYMBOL_GPL(q6afe_pseudo_port_prepare);
+
 /**
  * q6afe_port_start() - Start a afe port
  *
@@ -1677,11 +1877,38 @@ int q6afe_port_start(struct q6afe_port *port)
 	int port_id = port->id;
 	int ret, param_id = port->cfg_type;
 	struct apr_pkt *pkt;
+	bool is_pseudo;
+	u8 pseudo_cfg[AFE_VENDOR_PORT_CFG_SIZE] = {};
+	void *cfg = &port->port_cfg;
+	int cfg_size = sizeof(port->port_cfg);
 	int pkt_size;
 
-	ret  = q6afe_port_set_param_v2(port, &port->port_cfg, param_id,
+	/*
+	 * The vendor's order for a pseudo port is topology, then the hardware
+	 * delay, and the port configuration LAST; we had it the other way
+	 * round. And it sends the whole configuration union for them, not just
+	 * the bytes the structure needs.
+	 */
+	is_pseudo = q6afe_port_is_pseudo(port_id);
+	if (is_pseudo) {
+		memcpy(pseudo_cfg, &port->port_cfg, sizeof(port->port_cfg));
+		cfg = pseudo_cfg;
+		cfg_size = sizeof(pseudo_cfg);
+
+		ret = q6afe_pseudo_port_set_topology(port);
+		if (ret)
+			dev_err(afe->dev, "AFE topology for port 0x%x failed %d\n",
+				port_id, ret);
+
+		ret = q6afe_pseudo_port_set_hw_delay(port);
+		if (ret)
+			dev_err(afe->dev, "AFE hw delay for port 0x%x failed %d\n",
+				port_id, ret);
+	}
+
+	ret  = q6afe_port_set_param_v2(port, cfg, param_id,
 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
-				       sizeof(port->port_cfg));
+				       cfg_size);
 	if (ret) {
 		dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
 			port_id, ret);
@@ -1762,6 +1989,11 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_HDMI_OVER_DP_RX:
 		cfg_type = AFE_PARAM_ID_HDMI_CONFIG;
 		break;
+	case AFE_PORT_ID_VOICE_RECORD_RX:
+	case AFE_PORT_ID_VOICE_RECORD_TX:
+	case AFE_PORT_ID_VOICE_PLAYBACK_TX:
+		cfg_type = AFE_PARAM_ID_PSEUDO_PORT_CONFIG;
+		break;
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_0_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_1_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_2_TX:
@@ -1769,6 +2001,7 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_4_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_5_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_TX:
+	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_0_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_1_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_2_RX:
@@ -1776,6 +2009,7 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_4_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_5_RX:
 	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_6_RX:
+	case AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX:
 		cfg_type = AFE_PARAM_ID_SLIMBUS_CONFIG;
 		break;
 

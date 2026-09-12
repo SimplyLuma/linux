@@ -230,7 +230,10 @@ int slim_stream_prepare(struct slim_stream_runtime *rt,
 		return prrate;
 	}
 
-	if (cfg->rate % ctrl->a_framer->superfreq) {
+	if (cfg->prot) {
+		/* The device driver knows what its hardware needs. */
+		rt->prot = cfg->prot - 1;
+	} else if (cfg->rate % ctrl->a_framer->superfreq) {
 		/*
 		 * data rate not exactly multiple of super frame,
 		 * use PUSH/PULL protocol
@@ -252,7 +255,8 @@ int slim_stream_prepare(struct slim_stream_runtime *rt,
 		port->id = port_id;
 		port->ch.prrate = prrate;
 		port->ch.id = cfg->chs[i];
-		port->ch.data_fmt = SLIM_CH_DATA_FMT_NOT_DEFINED;
+		port->ch.data_fmt = cfg->data_fmt ? cfg->data_fmt - 1
+						  : SLIM_CH_DATA_FMT_NOT_DEFINED;
 		port->ch.aux_fmt = SLIM_CH_AUX_FMT_NOT_APPLICABLE;
 		port->ch.state = SLIM_CH_STATE_ALLOCATED;
 

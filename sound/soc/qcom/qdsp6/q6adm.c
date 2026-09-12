@@ -25,6 +25,11 @@
 #define ADM_CMDRSP_DEVICE_OPEN_V5	0x00010329
 #define ADM_CMD_DEVICE_CLOSE_V5		0x00010327
 #define ADM_CMD_MATRIX_MAP_ROUTINGS_V5	0x00010325
+/* The vendor stack opens every COPP with v8; v5 is what mainline has used. */
+#define ADM_CMD_DEVICE_OPEN_V8		0x0001036A
+#define ADM_CMDRSP_DEVICE_OPEN_V8	0x0001036B
+/* No second (or third) endpoint: zero is a valid port id, 0xffff is "none". */
+#define ADM_CMD_COPP_OPEN_END_POINT_ID_IGNORE	0xffff
 
 #define TIMEOUT_MS 1000
 #define RESET_COPP_ID 99
@@ -71,6 +76,26 @@ struct q6adm_cmd_device_open_v5 {
 	u16 endpoint_id_1;
 	u16 endpoint_id_2;
 	u32 topology_id;
+	u16 dev_num_channel;
+	u16 bit_width;
+	u32 sample_rate;
+	u8 dev_channel_mapping[8];
+} __packed;
+
+/*
+ * Same fields as v5 with the topology moved ahead of the endpoints and a third
+ * endpoint added. The factory stack opens every COPP with this one, including
+ * the in-call pseudo ports, and it is the last difference left between the two
+ * command streams once the payload fields are made to match.
+ */
+struct q6adm_cmd_device_open_v8 {
+	u16 flags;
+	u16 mode_of_operation;
+	u32 topology_id;
+	u16 endpoint_id_1;
+	u16 endpoint_id_2;
+	u16 endpoint_id_3;
+	u16 reserved;
 	u16 dev_num_channel;
 	u16 bit_width;
 	u32 sample_rate;
@@ -218,6 +243,7 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		}
 		switch (result->opcode) {
 		case ADM_CMD_DEVICE_OPEN_V5:
+		case ADM_CMD_DEVICE_OPEN_V8:
 		case ADM_CMD_DEVICE_CLOSE_V5:
 			list_for_each_entry(copp, &adm->copps_list, node) {
 				if ((port_idx == copp->afe_port) && (copp_idx == copp->copp_idx)) {
@@ -239,6 +265,8 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		}
 		return 0;
 	}
+	/* v8 answers with its own opcode and the very same payload. */
+	case ADM_CMDRSP_DEVICE_OPEN_V8:
 	case ADM_CMDRSP_DEVICE_OPEN_V5: {
 		struct adm_cmd_rsp_device_open_v5 {
 			u32 status;
@@ -327,17 +355,22 @@ static int q6adm_device_open(struct q6adm *adm, struct q6copp *copp,
 			     int port_id, int path, int topology,
 			     int channel_mode, int bit_width, int rate)
 {
+	bool v8 = q6dsp_is_sm7150();
+	struct q6adm_cmd_device_open_v8 *open8;
 	struct q6adm_cmd_device_open_v5 *open;
 	int afe_port = q6afe_get_port_id(port_id);
+	u8 *channel_mapping;
 	struct apr_pkt *pkt;
-	int ret, pkt_size = APR_HDR_SIZE + sizeof(*open);
+	int ret, pkt_size;
+
+	pkt_size = APR_HDR_SIZE + (v8 ? sizeof(*open8)
+						  : sizeof(*open));
 
 	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
 	if (!p)
 		return -ENOMEM;
 
 	pkt = p;
-	open = p + APR_HDR_SIZE;
 	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 					   APR_HDR_LEN(APR_HDR_SIZE),
 					   APR_PKT_VER);
@@ -345,21 +378,40 @@ static int q6adm_device_open(struct q6adm *adm, struct q6copp *copp,
 	pkt->hdr.src_port = afe_port;
 	pkt->hdr.dest_port = afe_port;
 	pkt->hdr.token = port_id << 16 | copp->copp_idx;
-	pkt->hdr.opcode = ADM_CMD_DEVICE_OPEN_V5;
-	open->flags = ADM_LEGACY_DEVICE_SESSION;
-	open->mode_of_operation = path;
-	open->endpoint_id_1 = afe_port;
-	open->topology_id = topology;
-	open->dev_num_channel = channel_mode & 0x00FF;
-	open->bit_width = bit_width;
-	open->sample_rate = rate;
 
-	ret = q6dsp_map_channels(&open->dev_channel_mapping[0],
-				 channel_mode);
+	if (v8) {
+		open8 = p + APR_HDR_SIZE;
+		pkt->hdr.opcode = ADM_CMD_DEVICE_OPEN_V8;
+		open8->flags = ADM_LEGACY_DEVICE_SESSION;
+		open8->mode_of_operation = path;
+		open8->topology_id = topology;
+		open8->endpoint_id_1 = afe_port;
+		open8->endpoint_id_2 = ADM_CMD_COPP_OPEN_END_POINT_ID_IGNORE;
+		open8->endpoint_id_3 = ADM_CMD_COPP_OPEN_END_POINT_ID_IGNORE;
+		open8->dev_num_channel = channel_mode & 0x00FF;
+		open8->bit_width = bit_width;
+		open8->sample_rate = rate;
+		channel_mapping = &open8->dev_channel_mapping[0];
+	} else {
+		open = p + APR_HDR_SIZE;
+		pkt->hdr.opcode = ADM_CMD_DEVICE_OPEN_V5;
+		open->flags = ADM_LEGACY_DEVICE_SESSION;
+		open->mode_of_operation = path;
+		open->endpoint_id_1 = afe_port;
+		open->topology_id = topology;
+		open->dev_num_channel = channel_mode & 0x00FF;
+		open->bit_width = bit_width;
+		open->sample_rate = rate;
+		channel_mapping = &open->dev_channel_mapping[0];
+	}
+
+	ret = q6dsp_map_channels(channel_mapping, channel_mode);
 	if (ret)
 		return ret;
 
-	return q6adm_apr_send_copp_pkt(adm, copp, pkt, ADM_CMDRSP_DEVICE_OPEN_V5);
+	return q6adm_apr_send_copp_pkt(adm, copp, pkt,
+				       v8 ? ADM_CMDRSP_DEVICE_OPEN_V8
+						      : ADM_CMDRSP_DEVICE_OPEN_V5);
 }
 
 /**

@@ -53,6 +53,13 @@
 #define MEMDUMP_TIMEOUT			msecs_to_jiffies(8000)
 #define FW_DOWNLOAD_TIMEOUT		msecs_to_jiffies(3000)
 #define IBS_DISABLE_SSR_TIMEOUT		(MEMDUMP_TIMEOUT + FW_DOWNLOAD_TIMEOUT)
+/* Time to let the SoC rails actually discharge before powering it back on.
+ * On boards where the WCN399x has no bt_en GPIO -- its only reset is the
+ * regulators going away -- the retry path toggled them back on within
+ * microseconds, which is not a power cycle from the controller's point of
+ * view.
+ */
+#define POWER_OFF_SETTLE_MS		250
 
 /* susclk rate */
 #define SUSCLK_RATE_32KHZ	32768
@@ -231,6 +238,15 @@ struct qca_serdev {
 	bool support_hfp_hw_offload;
 	const char *firmware_name[2];
 };
+
+/*
+ * Carry SCO audio over the chip's own audio bus instead of over HCI, the way
+ * the vendor stack does. Needs the SLIMBus side up first (slim_qcom_ngd_ctrl
+ * and the WCN3990 audio device), or the controller has no audio source.
+ */
+static bool hfp_offload;
+module_param(hfp_offload, bool, 0644);
+MODULE_PARM_DESC(hfp_offload, "carry SCO audio over SLIMBus instead of over HCI");
 
 static int qca_regulator_enable(struct qca_serdev *qcadev);
 static void qca_regulator_disable(struct qca_serdev *qcadev);
@@ -2059,6 +2075,21 @@ out:
 
 		if (retries < MAX_INIT_RETRIES) {
 			bt_dev_warn(hdev, "Retry BT power ON:%d", retries);
+
+			/* qca_power_off() just dropped the regulators and
+			 * returned; on WCN399x boards without a bt_en GPIO
+			 * that is the *only* way the controller is reset, and
+			 * we were re-enabling them immediately. Give the rails
+			 * time to fall so the retry starts from a controller
+			 * that really did power down. Without this, every
+			 * retry after a controller crash came back with
+			 * "Frame reassembly failed (-84)" and then -110 on
+			 * every read of the version information -- the chip
+			 * never returned, and the adapter stayed dead until
+			 * the machine was rebooted.
+			 */
+			msleep(POWER_OFF_SETTLE_MS);
+
 			if (hu->serdev) {
 				serdev_device_close(hu->serdev);
 				ret = serdev_device_open(hu->serdev);
@@ -2147,6 +2178,20 @@ static const struct qca_device_data qca_soc_data_wcn3990 __maybe_unused = {
 		{ "vddch0", 450000 },
 	},
 	.num_vregs = 4,
+	/*
+	 * QCA_CAP_HFP_HW_OFFLOAD is not set here but through the hfp_offload
+	 * parameter, because it only works with the chip's SLIMBus audio ports
+	 * up. Advertising it hands data path id 1 to the controller - "the SCO
+	 * audio comes over SLIMBus, not over HCI" - and with the ports asleep
+	 * the controller has no audio source, transmits nothing and dies
+	 * outright once both directions are open.
+	 *
+	 * The vendor stack does exactly this: captured with the same headset on
+	 * a call, it negotiates the same eSCO link and then sends not one SCO
+	 * packet over HCI. Carrying the audio over HCI instead works on paper -
+	 * right size, rate and format, all measured - and still arrives chopped
+	 * and takes the firmware down with it.
+	 */
 };
 
 static const struct qca_device_data qca_soc_data_wcn3991 __maybe_unused = {
@@ -2569,7 +2614,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 		if (!(data->capabilities & QCA_CAP_VALID_LE_STATES))
 			hci_set_quirk(hdev, HCI_QUIRK_BROKEN_LE_STATES);
 
-		if (data->capabilities & QCA_CAP_HFP_HW_OFFLOAD)
+		if ((data->capabilities & QCA_CAP_HFP_HW_OFFLOAD) ||
+		    (hfp_offload && data->soc_type == QCA_WCN3990))
 			qcadev->support_hfp_hw_offload = true;
 	}
 

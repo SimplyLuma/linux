@@ -1702,13 +1702,18 @@ err:
 static void va_macro_remove(struct platform_device *pdev)
 {
 	struct va_macro *va = dev_get_drvdata(&pdev->dev);
+	struct device *dev = &pdev->dev;
 
-	if (va->has_npl_clk)
-		clk_disable_unprepare(va->npl);
+	pm_runtime_disable(dev);
+	if (!pm_runtime_status_suspended(dev)) {
+		if (va->has_npl_clk)
+			clk_disable_unprepare(va->npl);
 
-	clk_disable_unprepare(va->mclk);
-	clk_disable_unprepare(va->dcodec);
-	clk_disable_unprepare(va->macro);
+		clk_disable_unprepare(va->mclk);
+		clk_disable_unprepare(va->dcodec);
+		clk_disable_unprepare(va->macro);
+	}
+	pm_runtime_set_suspended(dev);
 
 	lpass_macro_pds_exit(va->pds);
 }
@@ -1724,6 +1729,8 @@ static int va_macro_runtime_suspend(struct device *dev)
 		clk_disable_unprepare(va->npl);
 
 	clk_disable_unprepare(va->mclk);
+	clk_disable_unprepare(va->dcodec);
+	clk_disable_unprepare(va->macro);
 
 	return 0;
 }
@@ -1733,9 +1740,24 @@ static int va_macro_runtime_resume(struct device *dev)
 	struct va_macro *va = dev_get_drvdata(dev);
 	int ret;
 
+	ret = clk_prepare_enable(va->macro);
+	if (ret) {
+		dev_err(va->dev, "unable to prepare macro\n");
+		return ret;
+	}
+
+	ret = clk_prepare_enable(va->dcodec);
+	if (ret) {
+		dev_err(va->dev, "unable to prepare dcodec\n");
+		clk_disable_unprepare(va->macro);
+		return ret;
+	}
+
 	ret = clk_prepare_enable(va->mclk);
 	if (ret) {
 		dev_err(va->dev, "unable to prepare mclk\n");
+		clk_disable_unprepare(va->dcodec);
+		clk_disable_unprepare(va->macro);
 		return ret;
 	}
 
@@ -1743,6 +1765,8 @@ static int va_macro_runtime_resume(struct device *dev)
 		ret = clk_prepare_enable(va->npl);
 		if (ret) {
 			clk_disable_unprepare(va->mclk);
+			clk_disable_unprepare(va->dcodec);
+			clk_disable_unprepare(va->macro);
 			dev_err(va->dev, "unable to prepare npl\n");
 			return ret;
 		}

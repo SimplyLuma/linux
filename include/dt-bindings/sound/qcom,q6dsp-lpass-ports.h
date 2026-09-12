@@ -153,6 +153,29 @@
 #define SENARY_MI2S_RX		147
 #define SENARY_MI2S_TX		148
 
+/*
+ * SLIMBUS_7 is where the WCN399x Bluetooth chip's SCO ports live. It gets
+ * appended here rather than slotted in after SLIMBUS_6, because these numbers
+ * are device tree ABI and array indices: renumbering everything after it would
+ * silently repoint every existing board's ports.
+ *
+ * The values are not arbitrary. Code infers a port's direction from the parity
+ * of its id - q6slim_set_channel_map() reads a port as TX when (id & 1) - so
+ * RX has to stay even and TX odd. Numbering these 149/150 instead makes the
+ * DSP reject the channel map for the playback port with -EINVAL. 149 is left
+ * unused for that reason.
+ */
+#define SLIMBUS_7_RX		150
+#define SLIMBUS_7_TX		151
+/*
+ * Pseudo ports the DSP uses to make a phone call reachable from the CPU:
+ * the conversation is copied to VOICE_RECORD_{RX,TX}, and anything written to
+ * VOICE_PLAYBACK_TX is mixed into what the far end hears.
+ */
+#define VOICE_RECORD_RX		152
+#define VOICE_RECORD_TX		153
+#define VOICE_PLAYBACK_TX	154
+
 #define LPASS_CLK_ID_PRI_MI2S_IBIT	1
 #define LPASS_CLK_ID_PRI_MI2S_EBIT	2
 #define LPASS_CLK_ID_SEC_MI2S_IBIT	3

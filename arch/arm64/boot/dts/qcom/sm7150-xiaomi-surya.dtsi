@@ -7,6 +7,7 @@
 /dts-v1/;
 
 #include "sm7150-xiaomi-common.dtsi"
+#include <dt-bindings/sound/qcom,q6voice.h>
 
 / {
 	qcom,board-id = <34 0>;
@@ -102,6 +103,138 @@
 			};
 		};
 
+		/*
+		 * Dedicated anchor front-end for the Voice Call UCM verb's
+		 * Speaker/Earpiece devices. It carries no audio and is never
+		 * routed anywhere - its only job is to give PipeWire a real,
+		 * ordinary PCM it can open/close on its own, so it creates a
+		 * sink with switchable ports for those two devices instead of
+		 * either sharing MultiMedia1 with HiFi (which PipeWire's ACP
+		 * silently refuses to build a profile for, since MultiMedia1
+		 * has a single subdevice already claimed there) or naming the
+		 * hostless CS-Voice PCM (which makes PipeWire retry
+		 * snd_pcm_start() forever against its EINVAL).
+		 */
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		/*
+		 * Front-end reserved for injecting audio into a call (the
+		 * VOICE_PLAYBACK_TX pseudo port). It needs one of its own:
+		 * sharing MultiMedia1 with ordinary playback means the DSP
+		 * refuses the second open with ADSP_EALREADY, the injection
+		 * never starts, and whoever is retrying spins until the phone
+		 * falls over.
+		 */
+		mm4-dai-link {
+			link-name = "MultiMedia4";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
+			};
+		};
+
+		/*
+		 * Hostless front-end for CS (circuit-switched) voice calls.
+		 * Opening this PCM (via q6voiced on call start) powers up the
+		 * q6voice DSP session (MVM/CVP) that bridges the modem vocoder
+		 * to the codec AFE ports. No samples cross the CPU; there is
+		 * deliberately no codec node. Downlink is routed to
+		 * TERTIARY_MI2S_RX (tas2564 earpiece / tas2562 speaker) via UCM.
+		 */
+		cs-voice-dai-link {
+			link-name = "CS-Voice";
+			cpu {
+				sound-dai = <&q6voicedai CS_VOICE>;
+			};
+		};
+
+		/*
+		 * Audio de llamada por Bluetooth: el puerto SLIMBUS_7 del DSP en
+		 * un extremo y los puertos SCO del WCN3990 en el otro. Es el
+		 * camino que usa el firmware de fábrica.
+		 *
+		 * Hace falta porque la sesión CS-Voice no pasa por la CPU: va
+		 * del módem al DSP y de ahí a los amplificadores. La vía
+		 * estándar de Bluetooth necesitaría ese audio en PipeWire, y
+		 * ahí no está.
+		 */
+		slim7-rx-dai-link {
+			link-name = "SLIMBUS_7 Playback";
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_7_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&bt_audio 0>;
+			};
+		};
+
+		slim7-tx-dai-link {
+			link-name = "SLIMBUS_7 Capture";
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_7_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&bt_audio 1>;
+			};
+		};
+
+
+		/*
+		 * The DSP's copy of a phone call. These are backends with no
+		 * codec: the far side of each is inside the DSP itself, which
+		 * copies the conversation into the record ports and mixes the
+		 * playback port into what the far end hears.
+		 */
+		voice-rec-dl-dai-link {
+			link-name = "Voice Downlink Capture";
+			qcom,dpcm-backend;
+			cpu {
+				sound-dai = <&q6afedai VOICE_RECORD_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
+		voice-rec-ul-dai-link {
+			link-name = "Voice Uplink Capture";
+			qcom,dpcm-backend;
+			cpu {
+				sound-dai = <&q6afedai VOICE_RECORD_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
+		voice-farend-dai-link {
+			link-name = "Voice Farend Playback";
+			qcom,dpcm-backend;
+			cpu {
+				sound-dai = <&q6afedai VOICE_PLAYBACK_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
 		i2s-dai-link {
 			link-name = "I2S Playback";
 			cpu {
@@ -186,6 +319,48 @@
 
 &lpass_tx_macro {
 	status = "okay";
+};
+
+/*
+ * SLIMBus to the WCN3990's audio side, for Bluetooth call audio. The chip
+ * announces itself on the bus; the elemental addresses come from downstream
+ * (sdmmagpie's btfmslim_codec).
+ */
+&slimbam {
+	status = "okay";
+};
+
+&slim {
+	status = "okay";
+
+	slim@1 {
+		reg = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		/*
+		 * WCN3990 Bluetooth audio. The enumeration address comes from
+		 * downstream's btfmslim_codec, whose elemental-addr of
+		 * [00 01 20 02 17 02] is instance 0, device index 1, product
+		 * 0x220, manufacturer 0x217.
+		 */
+		/*
+		 * The chip presents two devices and both are needed: the
+		 * interface device carries register access, the ported one
+		 * owns the audio ports.
+		 */
+		bt_ifd: bt-ifd@0,0 {
+			compatible = "slim217,220";
+			reg = <0 0>;
+		};
+
+		bt_audio: bt-audio@1,0 {
+			compatible = "slim217,220";
+			reg = <1 0>;
+			/* Two DAIs: SCO downlink and SCO uplink. */
+			#sound-dai-cells = <1>;
+		};
+	};
 };
 
 &lpass_rx_macro {
@@ -445,6 +620,16 @@
 	dai@1 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
 		direction = <Q6ASM_DAI_TX>;
+	};
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+	};
+
+	/* Playback only: this one feeds audio into a live call. */
+	dai@3 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
+		direction = <Q6ASM_DAI_RX>;
 	};
 };
 
