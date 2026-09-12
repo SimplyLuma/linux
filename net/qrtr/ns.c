@@ -489,7 +489,8 @@ static int ctrl_cmd_del_client(struct sockaddr_qrtr *from,
 
 		ret = kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
 		if (ret < 0 && ret != -ENODEV) {
-			pr_err("failed to send del client cmd\n");
+			pr_err_ratelimited("failed to send del client cmd to %d:%d: %d\n",
+				     srv->node, srv->port, ret);
 			return ret;
 		}
 	}
