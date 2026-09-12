@@ -653,16 +653,28 @@ static void _nt36xxx_boot_download_firmware(struct nt36xxx_ts *ts) {
 	 *
 	 */
 	ts->fw_entry.data = devm_kmemdup(ts->dev, fw_entry->data, fw_entry->size, GFP_KERNEL | GFP_DMA);
+	/*
+	 * Take the size before handing the firmware back: everything in
+	 * fw_entry is gone the moment it is released, so reading the size
+	 * afterwards returns whatever landed in that memory next. A garbage
+	 * size sends the header search below walking past the end of the
+	 * buffer and faults during boot - intermittently, since it depends on
+	 * the freed memory being reused in time.
+	 */
+	ts->fw_entry.size = fw_entry->size;
 
 	release_firmware(fw_entry);
 
 	if (!ts->fw_entry.data) {
 		dev_err(ts->dev, "memdup fw_data fail\n");
+		ts->fw_entry.size = 0;
 		goto exit;
 	}
-	ts->fw_entry.size = fw_entry->size;
 
-	WARN_ON(ts->fw_entry.data[0] != fw_entry->data[0]);
+	if (ts->fw_entry.size < 4096) {
+		dev_err(ts->dev, "fw too small: %zu bytes\n", ts->fw_entry.size);
+		goto release_fw;
+	}
 
 	for (i = (ts->fw_entry.size / 4096); i > 0; i--) {
 		if (strncmp(&ts->fw_entry.data[i * 4096 - 3], "NVT", 3) == 0) {
