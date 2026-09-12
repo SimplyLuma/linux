@@ -178,6 +178,7 @@ static int msm_pinmux_set_mux(struct pinctrl_dev *pctldev,
 	unsigned int egpio_func = pctrl->soc->egpio_func;
 	const struct msm_pingroup *g;
 	unsigned long flags;
+	bool was_gpio;
 	u32 val, mask;
 	int i;
 
@@ -209,6 +210,7 @@ static int msm_pinmux_set_mux(struct pinctrl_dev *pctldev,
 	raw_spin_lock_irqsave(&pctrl->lock, flags);
 
 	val = msm_readl_ctl(pctrl, g);
+	was_gpio = (val & mask) >> g->mux_bit == gpio_func;
 
 	/*
 	 * If this is the first time muxing to GPIO and the direction is
@@ -244,18 +246,34 @@ static int msm_pinmux_set_mux(struct pinctrl_dev *pctldev,
 
 	raw_spin_unlock_irqrestore(&pctrl->lock, flags);
 
-	if (d && i == gpio_func &&
-	    test_and_clear_bit(d->hwirq, pctrl->disabled_for_mux)) {
+	if (d && i == gpio_func) {
+		bool was_masked = test_and_clear_bit(d->hwirq,
+						     pctrl->disabled_for_mux);
+
 		/*
 		 * Clear interrupts detected while not GPIO since we only
-		 * masked things.
+		 * masked things. A pin that was GPIO all along keeps its
+		 * pending interrupt: that one is real.
+		 *
+		 * This has to happen even when we never masked anything
+		 * ourselves. A pin can be muxed away before its interrupt is
+		 * mapped at all -- pinctrl_bind_pins() runs before probe(), so
+		 * a driver that maps a wakeup interrupt in probe() misses the
+		 * mask above and disabled_for_mux never gets set. Where the pin
+		 * is a PDC wakeup GPIO the bogus edge is latched in the PDC and
+		 * nothing else will ever clear it.
 		 */
+		if (was_gpio && !was_masked)
+			return 0;
+
 		if (d->parent_data && test_bit(d->hwirq, pctrl->skip_wake_irqs))
 			irq_chip_set_parent_state(d, IRQCHIP_STATE_PENDING, false);
 		else
 			msm_ack_intr_status(pctrl, g);
 
-		enable_irq(irq);
+		/* only the unmask has to stay paired with the mask */
+		if (was_masked)
+			enable_irq(irq);
 	}
 
 	return 0;
