@@ -202,6 +202,8 @@ struct fastrpc_buf {
 	/* mmap support */
 	struct list_head node; /* list of user requested mmaps */
 	uintptr_t raddr;
+	/* remote heap memory handed to the DSP's VMs (qcom,vmids) */
+	bool scm_assigned;
 };
 
 struct fastrpc_dma_buf_attachment {
@@ -420,6 +422,40 @@ static int fastrpc_map_lookup(struct fastrpc_user *fl, int fd,
 	return ret;
 }
 
+/*
+ * Take remote heap memory back from the DSP's VMs before it goes back to the
+ * pool: the next allocation zeroes it, and the kernel may not touch memory it
+ * has handed away. On failure the buffer must not be freed.
+ */
+static int fastrpc_buf_unassign(struct fastrpc_buf *buf)
+{
+	struct fastrpc_channel_ctx *cctx = buf->fl->cctx;
+	struct qcom_scm_vmperm dst_perms = {
+		.vmid = QCOM_SCM_VMID_HLOS,
+		.perm = QCOM_SCM_PERM_RWX,
+	};
+	u64 src_perms = 0;
+	u32 i;
+	int err;
+
+	if (!buf->scm_assigned)
+		return 0;
+
+	for (i = 0; i < cctx->vmcount; i++)
+		src_perms |= BIT(cctx->vmperms[i].vmid);
+
+	err = qcom_scm_assign_mem(buf->dma_addr, (u64)buf->size, &src_perms,
+				  &dst_perms, 1);
+	if (err) {
+		dev_err(buf->dev, "Failed to reassign memory dma_addr %pad size 0x%llx err %d\n",
+			&buf->dma_addr, buf->size, err);
+		return err;
+	}
+
+	buf->scm_assigned = false;
+	return 0;
+}
+
 static void fastrpc_buf_free(struct fastrpc_buf *buf)
 {
 	dma_free_coherent(buf->dev, buf->size, buf->virt,
@@ -528,7 +564,9 @@ static void fastrpc_user_free(struct kref *ref)
 
 	list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
 		list_del(&buf->node);
-		fastrpc_buf_free(buf);
+		/* leak rather than free memory the DSP's VMs may still own */
+		if (!fastrpc_buf_unassign(buf))
+			fastrpc_buf_free(buf);
 	}
 
 	fastrpc_channel_ctx_put(fl->cctx);
@@ -1888,7 +1926,9 @@ static int fastrpc_req_munmap_impl(struct fastrpc_user *fl, struct fastrpc_buf *
 				      &args[0]);
 	if (!err) {
 		dev_dbg(dev, "unmmap\tpt 0x%09lx OK\n", buf->raddr);
-		fastrpc_buf_free(buf);
+		/* leak rather than free memory the DSP's VMs may still own */
+		if (!fastrpc_buf_unassign(buf))
+			fastrpc_buf_free(buf);
 	} else {
 		dev_err(dev, "unmmap\tpt 0x%09lx ERROR\n", buf->raddr);
 	}
@@ -2012,6 +2052,7 @@ static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
 				&buf->dma_addr, buf->size, err);
 			goto err_assign;
 		}
+		buf->scm_assigned = true;
 	}
 
 	spin_lock(&fl->lock);
