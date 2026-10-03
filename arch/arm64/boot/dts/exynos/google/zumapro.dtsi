@@ -4483,6 +4483,33 @@
 			};
 		};
 
+		/*
+		 * The video codec's own CMU.  Disabled: a board turns it on
+		 * together with the codec.
+		 */
+		cmu_mfc: clock-controller@1a400000 {
+			compatible = "google,zuma-cmu-mfc";
+			reg = <0x1a400000 0x10000>;
+			#clock-cells = <1>;
+			clocks = <&ext_24_5m>,
+				 <&cmu_top CLK_DOUT_CMU_MFC_MFC>;
+			clock-names = "oscclk", "bus";
+			power-domains = <&pd_mfc>;
+			samsung,sysreg = <&sysreg_mfc>;
+			status = "disabled";
+		};
+
+		/*
+		 * CMU_MFC reaches this only while the domain is active, so it
+		 * names no clock: a reference here would pin the runtime-PM
+		 * clock provider on for as long as the syscon exists.
+		 */
+		sysreg_mfc: syscon@1a420000 {
+			compatible = "google,zuma-mfc-sysreg", "syscon";
+			reg = <0x1a420000 0x1000>;
+			status = "disabled";
+		};
+
 		cmu_top: clock-controller@26040000 {
 			compatible = "google,zuma-cmu-top";
 			reg = <0x26040000 0x10000>;
