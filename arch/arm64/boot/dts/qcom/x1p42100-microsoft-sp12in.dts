@@ -1071,6 +1071,7 @@
 };
 
 &iris {
+	firmware-name = "qcom/x1p42100/Microsoft/Surface12/qcvss8380_pa.mbn";
         status = "okay";
 };
 
