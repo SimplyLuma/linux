@@ -1146,27 +1146,6 @@ static int ov13858_write_reg_list(struct ov13858 *ov13858,
 	return ov13858_write_regs(ov13858, r_list->regs, r_list->num_of_regs);
 }
 
-/* Open sub-device */
-static int ov13858_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
-{
-	struct ov13858 *ov13858 = to_ov13858(sd);
-	struct v4l2_mbus_framefmt *try_fmt = v4l2_subdev_state_get_format(fh->state,
-									  0);
-
-	mutex_lock(&ov13858->mutex);
-
-	/* Initialize try_fmt */
-	try_fmt->width = ov13858->cur_mode->width;
-	try_fmt->height = ov13858->cur_mode->height;
-	try_fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
-	try_fmt->field = V4L2_FIELD_NONE;
-
-	/* No crop or compose */
-	mutex_unlock(&ov13858->mutex);
-
-	return 0;
-}
-
 static int ov13858_update_digital_gain(struct ov13858 *ov13858, u32 d_gain)
 {
 	int ret;
@@ -1273,281 +1252,6 @@ static const struct v4l2_ctrl_ops ov13858_ctrl_ops = {
 	.s_ctrl = ov13858_set_ctrl,
 };
 
-static int ov13858_enum_mbus_code(struct v4l2_subdev *sd,
-				  struct v4l2_subdev_state *sd_state,
-				  struct v4l2_subdev_mbus_code_enum *code)
-{
-	/* Only one bayer order(GRBG) is supported */
-	if (code->index > 0)
-		return -EINVAL;
-
-	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
-
-	return 0;
-}
-
-static int ov13858_enum_frame_size(struct v4l2_subdev *sd,
-				   struct v4l2_subdev_state *sd_state,
-				   struct v4l2_subdev_frame_size_enum *fse)
-{
-	if (fse->index >= ARRAY_SIZE(supported_modes))
-		return -EINVAL;
-
-	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
-		return -EINVAL;
-
-	fse->min_width = supported_modes[fse->index].width;
-	fse->max_width = fse->min_width;
-	fse->min_height = supported_modes[fse->index].height;
-	fse->max_height = fse->min_height;
-
-	return 0;
-}
-
-static void ov13858_update_pad_format(const struct ov13858_mode *mode,
-				      struct v4l2_subdev_format *fmt)
-{
-	fmt->format.width = mode->width;
-	fmt->format.height = mode->height;
-	fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
-	fmt->format.field = V4L2_FIELD_NONE;
-}
-
-static int ov13858_do_get_pad_format(struct ov13858 *ov13858,
-				     struct v4l2_subdev_state *sd_state,
-				     struct v4l2_subdev_format *fmt)
-{
-	struct v4l2_mbus_framefmt *framefmt;
-
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
-		framefmt = v4l2_subdev_state_get_format(sd_state, fmt->pad);
-		fmt->format = *framefmt;
-	} else {
-		ov13858_update_pad_format(ov13858->cur_mode, fmt);
-	}
-
-	return 0;
-}
-
-static int ov13858_get_pad_format(struct v4l2_subdev *sd,
-				  struct v4l2_subdev_state *sd_state,
-				  struct v4l2_subdev_format *fmt)
-{
-	struct ov13858 *ov13858 = to_ov13858(sd);
-	int ret;
-
-	mutex_lock(&ov13858->mutex);
-	ret = ov13858_do_get_pad_format(ov13858, sd_state, fmt);
-	mutex_unlock(&ov13858->mutex);
-
-	return ret;
-}
-
-static int
-ov13858_set_pad_format(struct v4l2_subdev *sd,
-		       struct v4l2_subdev_state *sd_state,
-		       struct v4l2_subdev_format *fmt)
-{
-	struct ov13858 *ov13858 = to_ov13858(sd);
-	const struct ov13858_mode *mode;
-	struct v4l2_mbus_framefmt *framefmt;
-	s32 vblank_def;
-	s32 vblank_min;
-	s64 h_blank;
-	s64 pixel_rate;
-	s64 link_freq;
-
-	mutex_lock(&ov13858->mutex);
-
-	/* Only one raw bayer(GRBG) order is supported */
-	if (fmt->format.code != MEDIA_BUS_FMT_SGRBG10_1X10)
-		fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
-
-	mode = v4l2_find_nearest_size(supported_modes,
-				      ARRAY_SIZE(supported_modes),
-				      width, height,
-				      fmt->format.width, fmt->format.height);
-	ov13858_update_pad_format(mode, fmt);
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
-		framefmt = v4l2_subdev_state_get_format(sd_state, fmt->pad);
-		*framefmt = fmt->format;
-	} else {
-		ov13858->cur_mode = mode;
-		__v4l2_ctrl_s_ctrl(ov13858->link_freq, mode->link_freq_index);
-		link_freq = link_freq_menu_items[mode->link_freq_index];
-		pixel_rate = link_freq_to_pixel_rate(link_freq);
-		__v4l2_ctrl_s_ctrl_int64(ov13858->pixel_rate, pixel_rate);
-
-		/* Update limits and set FPS to default */
-		vblank_def = ov13858->cur_mode->vts_def -
-			     ov13858->cur_mode->height;
-		vblank_min = ov13858->cur_mode->vts_min -
-			     ov13858->cur_mode->height;
-		__v4l2_ctrl_modify_range(
-			ov13858->vblank, vblank_min,
-			OV13858_VTS_MAX - ov13858->cur_mode->height, 1,
-			vblank_def);
-		__v4l2_ctrl_s_ctrl(ov13858->vblank, vblank_def);
-		h_blank =
-			link_freq_configs[mode->link_freq_index].pixels_per_line
-			 - ov13858->cur_mode->width;
-		__v4l2_ctrl_modify_range(ov13858->hblank, h_blank,
-					 h_blank, 1, h_blank);
-	}
-
-	mutex_unlock(&ov13858->mutex);
-
-	return 0;
-}
-
-static int ov13858_get_skip_frames(struct v4l2_subdev *sd, u32 *frames)
-{
-	*frames = OV13858_NUM_OF_SKIP_FRAMES;
-
-	return 0;
-}
-
-/* Start streaming */
-static int ov13858_start_streaming(struct ov13858 *ov13858)
-{
-	const struct ov13858_reg_list *reg_list;
-	int ret, link_freq_index;
-
-	/* Get out of from software reset */
-	ret = ov13858_write_reg(ov13858, OV13858_REG_SOFTWARE_RST,
-				OV13858_REG_VALUE_08BIT, OV13858_SOFTWARE_RST);
-	if (ret) {
-		dev_err(ov13858->dev, "%s failed to set powerup registers\n",
-			__func__);
-		return ret;
-	}
-
-	/* Setup PLL */
-	link_freq_index = ov13858->cur_mode->link_freq_index;
-	reg_list = &link_freq_configs[link_freq_index].reg_list;
-	ret = ov13858_write_reg_list(ov13858, reg_list);
-	if (ret) {
-		dev_err(ov13858->dev, "%s failed to set plls\n", __func__);
-		return ret;
-	}
-
-	/* Apply default values of current mode */
-	reg_list = &ov13858->cur_mode->reg_list;
-	ret = ov13858_write_reg_list(ov13858, reg_list);
-	if (ret) {
-		dev_err(ov13858->dev, "%s failed to set mode\n", __func__);
-		return ret;
-	}
-
-	/* Apply customized values from user */
-	ret =  __v4l2_ctrl_handler_setup(ov13858->sd.ctrl_handler);
-	if (ret)
-		return ret;
-
-	return ov13858_write_reg(ov13858, OV13858_REG_MODE_SELECT,
-				 OV13858_REG_VALUE_08BIT,
-				 OV13858_MODE_STREAMING);
-}
-
-/* Stop streaming */
-static int ov13858_stop_streaming(struct ov13858 *ov13858)
-{
-	return ov13858_write_reg(ov13858, OV13858_REG_MODE_SELECT,
-				 OV13858_REG_VALUE_08BIT, OV13858_MODE_STANDBY);
-}
-
-static int ov13858_set_stream(struct v4l2_subdev *sd, int enable)
-{
-	struct ov13858 *ov13858 = to_ov13858(sd);
-	int ret = 0;
-
-	mutex_lock(&ov13858->mutex);
-
-	if (enable) {
-		ret = pm_runtime_resume_and_get(ov13858->dev);
-		if (ret < 0)
-			goto err_unlock;
-
-		/*
-		 * Apply default & customized values
-		 * and then start streaming.
-		 */
-		ret = ov13858_start_streaming(ov13858);
-		if (ret)
-			goto err_rpm_put;
-	} else {
-		ov13858_stop_streaming(ov13858);
-		pm_runtime_put(ov13858->dev);
-	}
-
-	mutex_unlock(&ov13858->mutex);
-
-	return ret;
-
-err_rpm_put:
-	pm_runtime_put(ov13858->dev);
-err_unlock:
-	mutex_unlock(&ov13858->mutex);
-
-	return ret;
-}
-
-/* Verify chip ID */
-static int ov13858_identify_module(struct ov13858 *ov13858)
-{
-	int ret;
-	u32 val;
-
-	ret = ov13858_read_reg(ov13858, OV13858_REG_CHIP_ID,
-			       OV13858_REG_VALUE_24BIT, &val);
-	if (ret)
-		return ret;
-
-	if (val != OV13858_CHIP_ID) {
-		dev_err(ov13858->dev, "chip id mismatch: %x!=%x\n",
-			OV13858_CHIP_ID, val);
-		return -EIO;
-	}
-
-	return 0;
-}
-
-static const struct v4l2_subdev_core_ops ov13858_core_ops = {
-	.log_status = v4l2_ctrl_subdev_log_status,
-	.subscribe_event = v4l2_ctrl_subdev_subscribe_event,
-	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
-};
-
-static const struct v4l2_subdev_video_ops ov13858_video_ops = {
-	.s_stream = ov13858_set_stream,
-};
-
-static const struct v4l2_subdev_pad_ops ov13858_pad_ops = {
-	.enum_mbus_code = ov13858_enum_mbus_code,
-	.get_fmt = ov13858_get_pad_format,
-	.set_fmt = ov13858_set_pad_format,
-	.enum_frame_size = ov13858_enum_frame_size,
-};
-
-static const struct v4l2_subdev_sensor_ops ov13858_sensor_ops = {
-	.g_skip_frames = ov13858_get_skip_frames,
-};
-
-static const struct v4l2_subdev_ops ov13858_subdev_ops = {
-	.core = &ov13858_core_ops,
-	.video = &ov13858_video_ops,
-	.pad = &ov13858_pad_ops,
-	.sensor = &ov13858_sensor_ops,
-};
-
-static const struct media_entity_operations ov13858_subdev_entity_ops = {
-	.link_validate = v4l2_subdev_link_validate,
-};
-
-static const struct v4l2_subdev_internal_ops ov13858_internal_ops = {
-	.open = ov13858_open,
-};
-
 /* Initialize control handlers */
 static int ov13858_init_controls(struct ov13858 *ov13858)
 {
@@ -1649,10 +1353,318 @@ error:
 	return ret;
 }
 
+static void ov13858_update_pad_format(const struct ov13858_mode *mode,
+				      struct v4l2_subdev_format *fmt)
+{
+	fmt->format.width = mode->width;
+	fmt->format.height = mode->height;
+	fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
+	fmt->format.field = V4L2_FIELD_NONE;
+}
+
+/* Start streaming */
+static int ov13858_start_streaming(struct ov13858 *ov13858)
+{
+	const struct ov13858_reg_list *reg_list;
+	int ret, link_freq_index;
+
+	/* Get out of from software reset */
+	ret = ov13858_write_reg(ov13858, OV13858_REG_SOFTWARE_RST,
+				OV13858_REG_VALUE_08BIT, OV13858_SOFTWARE_RST);
+	if (ret) {
+		dev_err(ov13858->dev, "%s failed to set powerup registers\n",
+			__func__);
+		return ret;
+	}
+
+	/* Setup PLL */
+	link_freq_index = ov13858->cur_mode->link_freq_index;
+	reg_list = &link_freq_configs[link_freq_index].reg_list;
+	ret = ov13858_write_reg_list(ov13858, reg_list);
+	if (ret) {
+		dev_err(ov13858->dev, "%s failed to set plls\n", __func__);
+		return ret;
+	}
+
+	/* Apply default values of current mode */
+	reg_list = &ov13858->cur_mode->reg_list;
+	ret = ov13858_write_reg_list(ov13858, reg_list);
+	if (ret) {
+		dev_err(ov13858->dev, "%s failed to set mode\n", __func__);
+		return ret;
+	}
+
+	/* Apply customized values from user */
+	ret =  __v4l2_ctrl_handler_setup(ov13858->sd.ctrl_handler);
+	if (ret)
+		return ret;
+
+	return ov13858_write_reg(ov13858, OV13858_REG_MODE_SELECT,
+				 OV13858_REG_VALUE_08BIT,
+				 OV13858_MODE_STREAMING);
+}
+
+/* Stop streaming */
+static int ov13858_stop_streaming(struct ov13858 *ov13858)
+{
+	return ov13858_write_reg(ov13858, OV13858_REG_MODE_SELECT,
+				 OV13858_REG_VALUE_08BIT, OV13858_MODE_STANDBY);
+}
+
+static int
+ov13858_set_pad_format(struct v4l2_subdev *sd,
+		       struct v4l2_subdev_state *sd_state,
+		       struct v4l2_subdev_format *fmt)
+{
+	struct ov13858 *ov13858 = to_ov13858(sd);
+	const struct ov13858_mode *mode;
+	struct v4l2_mbus_framefmt *framefmt;
+	s32 vblank_def;
+	s32 vblank_min;
+	s64 h_blank;
+	s64 pixel_rate;
+	s64 link_freq;
+
+	mutex_lock(&ov13858->mutex);
+
+	/* Only one raw bayer(GRBG) order is supported */
+	if (fmt->format.code != MEDIA_BUS_FMT_SGRBG10_1X10)
+		fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
+
+	mode = v4l2_find_nearest_size(supported_modes,
+				      ARRAY_SIZE(supported_modes),
+				      width, height,
+				      fmt->format.width, fmt->format.height);
+	ov13858_update_pad_format(mode, fmt);
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
+		framefmt = v4l2_subdev_state_get_format(sd_state, fmt->pad);
+		*framefmt = fmt->format;
+	} else {
+		ov13858->cur_mode = mode;
+		__v4l2_ctrl_s_ctrl(ov13858->link_freq, mode->link_freq_index);
+		link_freq = link_freq_menu_items[mode->link_freq_index];
+		pixel_rate = link_freq_to_pixel_rate(link_freq);
+		__v4l2_ctrl_s_ctrl_int64(ov13858->pixel_rate, pixel_rate);
+
+		/* Update limits and set FPS to default */
+		vblank_def = ov13858->cur_mode->vts_def -
+			     ov13858->cur_mode->height;
+		vblank_min = ov13858->cur_mode->vts_min -
+			     ov13858->cur_mode->height;
+		__v4l2_ctrl_modify_range(
+			ov13858->vblank, vblank_min,
+			OV13858_VTS_MAX - ov13858->cur_mode->height, 1,
+			vblank_def);
+		__v4l2_ctrl_s_ctrl(ov13858->vblank, vblank_def);
+		h_blank =
+			link_freq_configs[mode->link_freq_index].pixels_per_line
+			 - ov13858->cur_mode->width;
+		__v4l2_ctrl_modify_range(ov13858->hblank, h_blank,
+					 h_blank, 1, h_blank);
+	}
+
+	mutex_unlock(&ov13858->mutex);
+
+	return 0;
+}
+
+static int ov13858_enum_mbus_code(struct v4l2_subdev *sd,
+				  struct v4l2_subdev_state *sd_state,
+				  struct v4l2_subdev_mbus_code_enum *code)
+{
+	/* Only one bayer order(GRBG) is supported */
+	if (code->index > 0)
+		return -EINVAL;
+
+	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
+
+	return 0;
+}
+
+static int ov13858_enum_frame_size(struct v4l2_subdev *sd,
+				   struct v4l2_subdev_state *sd_state,
+				   struct v4l2_subdev_frame_size_enum *fse)
+{
+	if (fse->index >= ARRAY_SIZE(supported_modes))
+		return -EINVAL;
+
+	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
+		return -EINVAL;
+
+	fse->min_width = supported_modes[fse->index].width;
+	fse->max_width = fse->min_width;
+	fse->min_height = supported_modes[fse->index].height;
+	fse->max_height = fse->min_height;
+
+	return 0;
+}
+
+static int ov13858_do_get_pad_format(struct ov13858 *ov13858,
+				     struct v4l2_subdev_state *sd_state,
+				     struct v4l2_subdev_format *fmt)
+{
+	struct v4l2_mbus_framefmt *framefmt;
+
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
+		framefmt = v4l2_subdev_state_get_format(sd_state, fmt->pad);
+		fmt->format = *framefmt;
+	} else {
+		ov13858_update_pad_format(ov13858->cur_mode, fmt);
+	}
+
+	return 0;
+}
+
+static int ov13858_get_pad_format(struct v4l2_subdev *sd,
+				  struct v4l2_subdev_state *sd_state,
+				  struct v4l2_subdev_format *fmt)
+{
+	struct ov13858 *ov13858 = to_ov13858(sd);
+	int ret;
+
+	mutex_lock(&ov13858->mutex);
+	ret = ov13858_do_get_pad_format(ov13858, sd_state, fmt);
+	mutex_unlock(&ov13858->mutex);
+
+	return ret;
+}
+
+static int ov13858_get_skip_frames(struct v4l2_subdev *sd, u32 *frames)
+{
+	*frames = OV13858_NUM_OF_SKIP_FRAMES;
+
+	return 0;
+}
+
+/* Open sub-device */
+static int ov13858_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+{
+	struct ov13858 *ov13858 = to_ov13858(sd);
+	struct v4l2_mbus_framefmt *try_fmt = v4l2_subdev_state_get_format(fh->state,
+									  0);
+
+	mutex_lock(&ov13858->mutex);
+
+	/* Initialize try_fmt */
+	try_fmt->width = ov13858->cur_mode->width;
+	try_fmt->height = ov13858->cur_mode->height;
+	try_fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
+	try_fmt->field = V4L2_FIELD_NONE;
+
+	/* No crop or compose */
+	mutex_unlock(&ov13858->mutex);
+
+	return 0;
+}
+
+static int ov13858_set_stream(struct v4l2_subdev *sd, int enable)
+{
+	struct ov13858 *ov13858 = to_ov13858(sd);
+	int ret = 0;
+
+	mutex_lock(&ov13858->mutex);
+
+	if (enable) {
+		ret = pm_runtime_resume_and_get(ov13858->dev);
+		if (ret < 0)
+			goto err_unlock;
+
+		/*
+		 * Apply default & customized values
+		 * and then start streaming.
+		 */
+		ret = ov13858_start_streaming(ov13858);
+		if (ret)
+			goto err_rpm_put;
+	} else {
+		ov13858_stop_streaming(ov13858);
+		pm_runtime_put(ov13858->dev);
+	}
+
+	mutex_unlock(&ov13858->mutex);
+
+	return ret;
+
+err_rpm_put:
+	pm_runtime_put(ov13858->dev);
+err_unlock:
+	mutex_unlock(&ov13858->mutex);
+
+	return ret;
+}
+
+static const struct v4l2_subdev_core_ops ov13858_core_ops = {
+	.log_status = v4l2_ctrl_subdev_log_status,
+	.subscribe_event = v4l2_ctrl_subdev_subscribe_event,
+	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
+};
+
+static const struct v4l2_subdev_video_ops ov13858_video_ops = {
+	.s_stream = ov13858_set_stream,
+};
+
+static const struct v4l2_subdev_pad_ops ov13858_pad_ops = {
+	.enum_mbus_code = ov13858_enum_mbus_code,
+	.get_fmt = ov13858_get_pad_format,
+	.set_fmt = ov13858_set_pad_format,
+	.enum_frame_size = ov13858_enum_frame_size,
+};
+
+static const struct v4l2_subdev_sensor_ops ov13858_sensor_ops = {
+	.g_skip_frames = ov13858_get_skip_frames,
+};
+
+static const struct v4l2_subdev_ops ov13858_subdev_ops = {
+	.core = &ov13858_core_ops,
+	.video = &ov13858_video_ops,
+	.pad = &ov13858_pad_ops,
+	.sensor = &ov13858_sensor_ops,
+};
+
+static const struct media_entity_operations ov13858_subdev_entity_ops = {
+	.link_validate = v4l2_subdev_link_validate,
+};
+
+static const struct v4l2_subdev_internal_ops ov13858_internal_ops = {
+	.open = ov13858_open,
+};
+
 static void ov13858_free_controls(struct ov13858 *ov13858)
 {
 	v4l2_ctrl_handler_free(ov13858->sd.ctrl_handler);
 	mutex_destroy(&ov13858->mutex);
+}
+
+/* Verify chip ID */
+static int ov13858_identify_module(struct ov13858 *ov13858)
+{
+	int ret;
+	u32 val;
+
+	ret = ov13858_read_reg(ov13858, OV13858_REG_CHIP_ID,
+			       OV13858_REG_VALUE_24BIT, &val);
+	if (ret)
+		return ret;
+
+	if (val != OV13858_CHIP_ID) {
+		dev_err(ov13858->dev, "chip id mismatch: %x!=%x\n",
+			OV13858_CHIP_ID, val);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static void ov13858_remove(struct i2c_client *client)
+{
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+	struct ov13858 *ov13858 = to_ov13858(sd);
+
+	v4l2_async_unregister_subdev(sd);
+	media_entity_cleanup(&sd->entity);
+	ov13858_free_controls(ov13858);
+
+	pm_runtime_disable(ov13858->dev);
 }
 
 static int ov13858_probe(struct i2c_client *client)
@@ -1732,18 +1744,6 @@ error_handler_free:
 	dev_err(ov13858->dev, "%s failed:%d\n", __func__, ret);
 
 	return ret;
-}
-
-static void ov13858_remove(struct i2c_client *client)
-{
-	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-	struct ov13858 *ov13858 = to_ov13858(sd);
-
-	v4l2_async_unregister_subdev(sd);
-	media_entity_cleanup(&sd->entity);
-	ov13858_free_controls(ov13858);
-
-	pm_runtime_disable(ov13858->dev);
 }
 
 static const struct i2c_device_id ov13858_id_table[] = {
