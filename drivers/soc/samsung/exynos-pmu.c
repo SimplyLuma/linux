@@ -230,6 +230,9 @@ EXPORT_SYMBOL_GPL(exynos_get_pmu_regmap_by_phandle);
 #define CPU_INFORM_CLEAR	0
 #define CPU_INFORM_C2		1
 
+/* PMU_INFORM0 value telling EL3/TF-A that Linux may use the C2 idle state. */
+#define PMU_ALLOWED_C2		1
+
 /*
  * __gs101_cpu_pmu_ prefix functions are common code shared by CPU PM notifiers
  * (CPUIdle) and CPU hotplug callbacks. Functions should be called with IRQs
@@ -543,6 +546,18 @@ static int exynos_pmu_probe(struct platform_device *pdev)
 		ret = setup_cpuhp_and_cpuidle(dev);
 		if (ret)
 			return ret;
+	}
+
+	if (pmu_context->pmu_data && pmu_context->pmu_data->pmu_allow_c2) {
+		/*
+		 * As the downstream cpupm init does on zuma: until PMU_INFORM0
+		 * says C2 is allowed, EL3 rejects every CPU_SUSPEND and the
+		 * cores idle in WFI only.
+		 */
+		ret = regmap_write(pmu_context->pmureg, GS101_INFORM0,
+				   PMU_ALLOWED_C2);
+		if (ret)
+			dev_warn(dev, "cannot allow C2 in PMU_INFORM0: %d\n", ret);
 	}
 
 	if (pmu_context->pmu_data && pmu_context->pmu_data->pmu_init)
