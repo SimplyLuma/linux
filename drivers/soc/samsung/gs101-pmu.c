@@ -330,6 +330,15 @@ const struct exynos_pmu_data gs101_pmu_data = {
 };
 
 /*
+ * Zuma (Tensor G3) has the same EL3-protected PMU_ALIVE.  Writes go
+ * through the TENSOR_SMC_PMU_SEC_REG SMC interface, so pmu_secure reuses the
+ * regmap_smccfg ops above; this covers UFS and USB PHY isolation.
+ */
+const struct exynos_pmu_data zuma_pmu_data = {
+	.pmu_secure = true,
+};
+
+/*
  * Tensor SoCs are configured so that PMU_ALIVE registers can only be written
  * from EL3, but are still read accessible. As Linux needs to write some of
  * these registers, the following functions are provided and exposed via
