@@ -62,6 +62,11 @@ struct drm_display_mode drm_sysfb_mode(unsigned int width,
 				       unsigned int height,
 				       unsigned int width_mm,
 				       unsigned int height_mm);
+struct drm_display_mode drm_sysfb_mode_at(unsigned int width,
+					  unsigned int height,
+					  unsigned int width_mm,
+					  unsigned int height_mm,
+					  unsigned int refresh);
 
 /*
  * Device
@@ -74,6 +79,15 @@ struct drm_sysfb_device {
 
 	/* hardware settings */
 	struct drm_display_mode fb_mode;
+
+	/*
+	 * Extra modes for the same resolution at other refresh rates. A
+	 * command-mode panel left running by the bootloader can change its
+	 * rate, so expose the rates the panel supports.
+	 */
+	unsigned int n_extra_modes;
+	struct drm_display_mode *extra_modes;
+
 	const struct drm_format_info *fb_format;
 	unsigned int fb_pitch;
 	unsigned int fb_gamma_lut_size;
