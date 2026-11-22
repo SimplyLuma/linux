@@ -152,7 +152,9 @@
 		};
 	};
 	chosen {
-		bootargs = "clk_ignore_unused pd_ignore_unused rdinit=/init loglevel=8 panic=5 softlockup_panic=1";
+		/* titan2e_dsi_kick is built in: one frame per TE keeps the
+		 * compositor at the panel's 120 Hz instead of every second TE. */
+		bootargs = "clk_ignore_unused pd_ignore_unused rdinit=/init loglevel=8 panic=5 softlockup_panic=1 titan2e_dsi_kick.te_skip=1";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -166,6 +168,10 @@
 			reg = <0x0 0xff0cf000 0x0 0xf30000>;
 			width = <1080>;
 			height = <1200>;
+			/* the panel scans at ~120 Hz (TE); carry it in the mode */
+			refresh-rate = <120>;
+			/* rates the VTDR6130A can switch between (DCS 0x6C) */
+			refresh-rates = <60 90 120>;
 			stride = <(1088 * 4)>;
 			format = "a8r8g8b8";
 			panel = <&fb_panel>;
