@@ -577,11 +577,12 @@ static int qcom_battmgr_bat_get_property(struct power_supply *psy,
 		val->intval = battmgr->status.current_now;
 		break;
 	case POWER_SUPPLY_PROP_POWER_NOW:
-		if (battmgr->variant == QCOM_BATTMGR_SM8350)
+		if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
+		    battmgr->variant == QCOM_BATTMGR_X1E80100)
+			val->intval = battmgr->status.power_now;
+		else
 			val->intval = div_s64((s64)battmgr->status.voltage_now *
 					      battmgr->status.current_now, MICRO);
-		else
-			val->intval = battmgr->status.power_now;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		if (unit != QCOM_BATTMGR_UNIT_mAh)
