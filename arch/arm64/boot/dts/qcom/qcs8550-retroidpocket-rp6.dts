@@ -159,3 +159,24 @@
 &spk_amp_r {
 	firmware-name = "qcom/sm8550/retroidpocket/rp6/aw883xx_acf.bin";
 };
+
+&uart15 {
+	status = "okay";
+
+	mcu {
+		compatible = "retroidpocket,rsinput";
+
+		gamepad-name = "Retroid Pocket 6 Gamepad";
+		gamepad-bus = <0x0003>;
+		gamepad-vid = <0x2020>;
+		gamepad-pid = <0x3001>;
+		gamepad-rev = <0x0001>;
+
+		vdd-supply = <&vreg_bob2>;
+		enable-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&mcu_en_active>;
+		pinctrl-names = "default";
+
+		axis-range = <1024>;
+	};
+};
