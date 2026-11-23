@@ -12,6 +12,8 @@
 &{/} {
 	model = "Retroid Pocket 6";
 	compatible = "retroidpocket,rp6", "qcom,qcs8550", "qcom,sm8550";
+	qcom,msm-id = <603 0x20000>;
+	qcom,board-id = <0x1001f 0>;
 
 	backlight: backlight {
 		compatible = "pwm-backlight";
