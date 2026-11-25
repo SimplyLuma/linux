@@ -1781,6 +1781,8 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 			dev_err(ctrl->dev, "bus failed to exit clock stop %d\n", ret);
 	}
 
+	enable_irq(ctrl->irq);
+
 	return 0;
 }
 
@@ -1790,6 +1792,8 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 	int ret;
 
 	swrm_wait_for_wr_fifo_done(ctrl);
+	disable_irq(ctrl->irq);
+
 	if (!ctrl->clock_stop_not_supported) {
 		/* Mask bus clash interrupt */
 		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
