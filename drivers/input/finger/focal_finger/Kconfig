@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Focaltek Fingerprint driver configuration
+#
+
+config FINGER_FOCAL
+	tristate "FINGER FOCAL fingerprint"
+	depends on INPUT_FINGERPRINT
+	help
+	  Say Y here if you have a FINGER FOCAL fingerprint and want to enable
+	  its normal-world power, reset, and interrupt control shim.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called focaltech_fp.

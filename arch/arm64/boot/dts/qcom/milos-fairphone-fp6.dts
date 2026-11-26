@@ -24,6 +24,90 @@
 
 	aliases {
 		serial0 = &uart5;
+		serial1 = &uart11;
+	};
+
+	/*
+	 * The sensor I2C bus sits on TLMM eGPIO pads that have no AP QUP
+	 * function; on the stock OS it is driven by an island QUP of the
+	 * Snapdragon Sensor Core (ADSP). From the AP the pads are only
+	 * usable as software GPIOs, so bit-bang the bus.
+	 * Devices on the bus: QMC6308 magnetometer @ 0x2c, SPL07
+	 * barometer @ 0x76, STK36C61 ALS/proximity @ 0x48.
+	 */
+	i2c-sensors {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm 153 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm 154 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		pinctrl-0 = <&sensor_i2c_default>;
+		pinctrl-names = "default";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		magnetometer@2c {
+			compatible = "qstcorp,qmc6308";
+			reg = <0x2c>;
+			vdd-supply = <&vreg_l10b>;
+			mount-matrix = "0", "-1", "0",
+				       "1", "0", "0",
+				       "0", "0", "1";
+		};
+
+		light-sensor@48 {
+			compatible = "sensortek,stk36c61", "sensortek,stk3310";
+			reg = <0x48>;
+		};
+
+		pressure-sensor@76 {
+			compatible = "goertek,spl07-003";
+			reg = <0x76>;
+			vdd-supply = <&vreg_l10b>;
+			vddio-supply = <&vreg_l10b>;
+		};
+	};
+
+	/*
+	 * Like the sensor I2C bus above, the IMU SPI bus sits on eGPIO
+	 * pads owned by the Sensor Core island QUP on the stock OS, so
+	 * bit-bang it. The ICM-42630 also answers I2C on the same pads
+	 * (0x68/0x69 with CS held high), but downstream runs it as
+	 * 4-wire SPI and all four pads are wired.
+	 */
+	spi-imu {
+		compatible = "spi-gpio";
+		sck-gpios = <&tlmm 157 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&tlmm 156 GPIO_ACTIVE_HIGH>;
+		miso-gpios = <&tlmm 155 GPIO_ACTIVE_HIGH>;
+		cs-gpios = <&tlmm 158 GPIO_ACTIVE_LOW>;
+		num-chipselects = <1>;
+		pinctrl-0 = <&imu_spi_default>;
+		pinctrl-names = "default";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		imu@0 {
+			compatible = "invensense,icm42630", "invensense,icm42631";
+			reg = <0>;
+			spi-max-frequency = <9600000>;
+			interrupts-extended = <&tlmm 72 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "INT1";
+			pinctrl-0 = <&imu_int_default>;
+			pinctrl-names = "default";
+			vdd-supply = <&vreg_l10b>;
+			vddio-supply = <&vreg_l10b>;
+			/*
+			 * x/y signs follow iio-sensor-proxy's convention
+			 * (upright device reads 1g on -y): the vendor
+			 * registry .orient maps sensor (x,y,z) to device
+			 * (x,-y,-z) in the Android reaction-force frame,
+			 * which is x/y-negated relative to what
+			 * iio-sensor-proxy expects.
+			 */
+			mount-matrix = "-1", "0", "0",
+				       "0", "1", "0",
+				       "0", "0", "-1";
+		};
 	};
 
 	gpio-keys {
@@ -205,6 +289,77 @@
 		regulator-boot-on;
 	};
 
+	sound {
+		compatible = "qcom,milos-sndcard", "qcom,sm8450-sndcard";
+		model = "Fairphone (Gen. 6)";
+		audio-routing = "AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS3",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT4", "ADC2_OUTPUT",
+				"TX SWR_INPUT2", "ADC3_OUTPUT";
+
+		pinctrl-0 = <&lpi_i2s2_active>;
+		pinctrl-1 = <&lpi_i2s2_sleep>;
+		pinctrl-names = "default",
+				"sleep";
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			codec {
+				sound-dai = <&wcd9378 1>, <&swr2 0>, <&lpass_txmacro 0>;
+			};
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		i2s-dai-link {
+			link-name = "Senary MI2S Playback";
+
+			codec {
+				sound-dai = <&aw88261_l>, <&aw88261_r>;
+			};
+
+			cpu {
+				sound-dai = <&q6apmbedai SENARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+	};
+
+	wcd9378: audio-codec {
+		compatible = "qcom,wcd9378-codec";
+
+		pinctrl-0 = <&wcd_reset_n_active>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 162 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_l8b>;
+		vdd-rxtx-supply = <&vreg_l7b>;
+		vdd-io-supply = <&vreg_l7b>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <1800000>;
+		qcom,micbias3-microvolt = <1800000>;
+
+		qcom,rx-device = <&wcd9378_rx>;
+		qcom,tx-device = <&wcd9378_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
 	thermal-zones {
 		pm8008-thermal {
 			polling-delay-passive = <100>;
@@ -222,6 +377,67 @@
 					hysteresis = <0>;
 					type = "critical";
 				};
+			};
+		};
+	};
+
+	wcn6750-pmu {
+		compatible = "qcom,wcn6755-pmu", "qcom,wcn6750-pmu";
+
+		vddaon-supply = <&vreg_s3b>;
+		vddasd-supply = <&vreg_l7b>;
+		vddpmu-supply = <&vreg_s3b>;
+		vddrfa0p8-supply = <&vreg_s3b>;
+		vddrfa1p2-supply = <&vreg_s2b>;
+		vddrfa1p7-supply = <&vreg_s1b>;
+		vddrfa2p2-supply = <&vreg_s1j>;
+
+		bt-enable-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;
+
+		clocks = <&rpmhcc RPMH_RF_CLK1>;
+
+		pinctrl-0 = <&bluetooth_enable_default>, <&pmk8550_sleep_clk_default>;
+		pinctrl-names = "default";
+
+		regulators {
+			vreg_pmu_rfa_cmn: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn";
+			};
+
+			vreg_pmu_aon_0p59: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p59";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p85: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p85";
+			};
+
+			vreg_pmu_btcmx_0p85: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p85";
+			};
+
+			vreg_pmu_rfa_0p8: ldo5 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo6 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p7: ldo7 {
+				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+
+			vreg_pmu_pcie_0p9: ldo8 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_pcie_1p8: ldo9 {
+				regulator-name = "vreg_pmu_pcie_1p8";
 			};
 		};
 	};
@@ -548,6 +764,44 @@
 &cci0_i2c0 {
 	/* Main cam: Sony IMX896 @ 0x1a */
 
+	camera@1a {
+		compatible = "sony,imx896";
+		reg = <0x1a>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		/*
+		 * IMX896 rails: avdd1 2.8V = vreg_l5p (pm8008), avdd2 1.8V =
+		 * the tlmm27-enabled discrete LDO, dvdd 1.1V = vreg_l1p, and
+		 * dovdd 1.8V = vreg_l6p (shared with the camera EEPROMs).
+		 */
+		avdd1-supply = <&vreg_l5p>;
+		avdd2-supply = <&vreg_ois_avdd0_1p8>;
+		dvdd-supply = <&vreg_l1p>;
+		dovdd-supply = <&vreg_l6p>;
+
+		lens-focus = <&main_vcm>;
+
+		reset-gpios = <&tlmm 40 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk0_default &imx896_reset_default>;
+
+		orientation = <1>;
+		/* The vendor table enables H+V mirror, so compensate by 180 degrees. */
+		rotation = <90>;
+
+		port {
+			imx896_ep: endpoint {
+				remote-endpoint = <&csiphy0_ep>;
+				bus-type = <1>; /* MEDIA_BUS_TYPE_CSI2_CPHY */
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <1200000000>;
+			};
+		};
+	};
+
 	eeprom@50 {
 		compatible = "puya,p24c128f", "atmel,24c128";
 		reg = <0x50>;
@@ -555,13 +809,30 @@
 		read-only;
 	};
 
-	/* Dongwoon DW9784 VCM/OIS @ 0x72 */
+	/*
+	 * Dongwoon DW9784 OIS/AF controller. Autofocus is enabled while the
+	 * OIS servo remains centered with stabilization disabled.
+	 */
+	main_vcm: focus@72 {
+		compatible = "dongwoon,dw9784";
+		reg = <0x72>;
+
+		vdd-supply = <&vreg_ois_vdd>;
+		vaf-supply = <&vreg_l7p>;
+		vio-supply = <&vreg_l6p>;
+		avdd-supply = <&vreg_ois_avdd0_1p8>;
+	};
+
 };
 
 
 &cci0_i2c1 {
 	/* Awinic AW86017 VCM @ 0x0c */
-	/* UW cam: OmniVision OV13B10 @ 0x36 */
+	ov13b10_vcm: focus@c {
+		compatible = "dongwoon,dw9714";
+		reg = <0x0c>;
+		vcc-supply = <&vreg_uw_afvdd_2p8>;
+	};
 
 	eeprom@52 {
 		compatible = "puya,p24c128f", "atmel,24c128";
@@ -569,6 +840,41 @@
 		vcc-supply = <&vreg_l6p>;
 		read-only;
 	};
+
+	/* UW cam: OmniVision OV13B10 @ 0x36 */
+	camera@36 {
+		compatible = "ovti,ov13b10";
+		reg = <0x36>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		avdd-supply = <&vreg_l4p>;
+		dovdd-supply = <&vreg_l6p>;
+		dvdd-supply = <&vreg_uw_dvdd>;
+
+		reset-gpios = <&tlmm 41 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk1_default &ov13b10_reset_default>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		lens-focus = <&ov13b10_vcm>;
+
+		port {
+			ov13b10_ep: endpoint {
+				remote-endpoint = <&csiphy1_ep>;
+				data-lanes = <0 1 2 3>;
+				link-frequencies = /bits/ 64 <560000000>;
+			};
+		};
+	};
+};
+
+&camss {
+	status = "okay";
 };
 
 &cci1 {
@@ -581,7 +887,34 @@
 
 &cci1_i2c1 {
 	/* Awinic AW86016 VCM @ 0x0c */
-	/* Front cam: Samsung S5KKD1 @ 0x3d */
+	/* Front cam: Samsung S5KKD1SP @ 0x3d */
+	camera@3d {
+		compatible = "samsung,s5kkd1sp";
+		reg = <0x3d>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		vdda-supply = <&vreg_l3p>;
+		vddd-supply = <&vreg_l2p>;
+		vddio-supply = <&vreg_l6p>;
+
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk3_default &s5kkd1sp_reset_default>;
+
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			s5kkd1sp_ep: endpoint {
+				remote-endpoint = <&csiphy3_ep>;
+				data-lanes = <0 1 2 3>;
+				link-frequencies = /bits/ 64 <893983616>;
+			};
+		};
+	};
 
 	eeprom@51 {
 		compatible = "puya,p24c128f", "atmel,24c128";
@@ -600,6 +933,14 @@
 			   <GCC_PCIE_1_SLV_AXI_CLK>, <GCC_PCIE_1_SLV_Q2A_AXI_CLK>;
 };
 
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/milos/fairphone/fp6/gen80300_zap.mbn";
+};
+
 &i2c1 {
 	/* Samsung NFC @ 0x27 */
 
@@ -607,10 +948,37 @@
 };
 
 &i2c3 {
-	/* AW88261FCR amplifier (top) @ 0x34 */
-	/* AW88261FCR amplifier (bottom) @ 0x35 */
-
 	status = "okay";
+
+	/* Top speaker / ear speaker */
+	aw88261_l: audio-codec@34 {
+		compatible = "awinic,aw88261";
+		reg = <0x34>;
+
+		dvdd-supply = <&vreg_l10b>;
+		sound-name-prefix = "Amplifier L";
+		firmware-name = "qcom/milos/fairphone/fp6/aw88261_acf.bin";
+
+		awinic,audio-channel = <0>;
+		awinic,sync-flag;
+
+		#sound-dai-cells = <0>;
+	};
+
+	/* Bottom speaker */
+	aw88261_r: audio-codec@35 {
+		compatible = "awinic,aw88261";
+		reg = <0x35>;
+
+		dvdd-supply = <&vreg_l10b>;
+		sound-name-prefix = "Amplifier R";
+		firmware-name = "qcom/milos/fairphone/fp6/aw88261_acf.bin";
+
+		awinic,audio-channel = <1>;
+		awinic,sync-flag;
+
+		#sound-dai-cells = <0>;
+	};
 };
 
 &i2c7 {
@@ -700,6 +1068,64 @@
 	};
 };
 
+&ipa {
+	firmware-name = "qcom/milos/fairphone/fp6/ipa_fws.mbn";
+	memory-region = <&ipa_fw_mem>;
+
+	qcom,gsi-loader = "self";
+
+	status = "okay";
+};
+
+&iris {
+	firmware-name = "qcom/milos/fairphone/fp6/vpu20_2v.mbn";
+
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l4b>;
+
+	status = "okay";
+
+	panel@0 {
+		compatible = "boe,bj631jhm-t71-d900";
+		reg = <0>;
+
+		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+
+		vci-supply = <&vreg_l19b>;
+		vddio-supply = <&vreg_l9b>;
+		dvdd-supply = <&vreg_oled_dvdd_1p2>;
+
+		pinctrl-0 = <&disp_reset_n_active>, <&mdp_vsync>;
+		pinctrl-1 = <&disp_reset_n_suspend>, <&mdp_vsync>;
+		pinctrl-names = "default",
+				"sleep";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l2b>;
+
+	status = "okay";
+};
+
 &pm8550vs_c {
 	status = "okay";
 };
@@ -712,6 +1138,17 @@
 	qcom,tune-usb2-amplitude = /bits/ 8 <0x8>;
 	qcom,tune-usb2-disc-thres = /bits/ 8 <0x7>;
 	qcom,tune-usb2-preem = /bits/ 8 <0x6>;
+};
+
+&pmk8550_gpios {
+	pmk8550_sleep_clk_default: sleep-clk-default-state {
+		pins = "gpio5";
+		function = "func1";
+		input-disable;
+		output-enable;
+		bias-disable;
+		power-source = <0>;
+	};
 };
 
 &pmr735b_gpios {
@@ -760,6 +1197,39 @@
 	linux,code = <KEY_VOLUMEDOWN>;
 
 	status = "okay";
+};
+
+&qup_uart11_cts {
+	/*
+	 * Configure a bias-bus-hold on CTS to lower power
+	 * usage when Bluetooth is turned off. Bus hold will
+	 * maintain a low power state regardless of whether
+	 * the Bluetooth module drives the pin in either
+	 * direction or leaves the pin fully unpowered.
+	 */
+	bias-bus-hold;
+};
+
+&qup_uart11_rts {
+	/* We'll drive RTS, so no pull */
+	drive-strength = <2>;
+	bias-disable;
+};
+
+&qup_uart11_rx {
+	/*
+	 * Configure a pull-up on RX. This is needed to avoid
+	 * garbage data when the TX pin of the Bluetooth module is
+	 * in tri-state (module powered off or not driving the
+	 * signal yet).
+	 */
+	bias-pull-up;
+};
+
+&qup_uart11_tx {
+	/* We'll drive TX, so no pull */
+	drive-strength = <2>;
+	bias-disable;
 };
 
 &qupv3_id_0 {
@@ -817,13 +1287,186 @@
 };
 
 &spi0 {
-	/* Eswin EPH8621 touchscreen @ 0 */
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "eswin,eph861x";
+		reg = <0>;
+
+		pinctrl-0 = <&ts_active>;
+		pinctrl-1 = <&ts_suspend>;
+		pinctrl-names = "ts_active", "ts_suspend";
+
+		avdd-supply = <&vreg_l22b>;
+		iovdd-supply = <&vreg_l9b>;
+
+		interrupt-parent = <&tlmm>;
+		spi-max-frequency = <2000000>;
+		bits-per-word = <8>;
+		spi-cpol;
+		spi-cpha;
+
+		eswin,spi-mode = <3>;
+		eswin,regulator_dvdd = "iovdd";
+		eswin,regulator_avdd = "avdd";
+		eswin,power-delay-ms = <200>;
+		eswin,irq-gpio = <&tlmm 19 GPIO_ACTIVE_HIGH>;
+		eswin,irq-on-state = <0x00>;
+		eswin,reset-gpio = <&tlmm 20 GPIO_ACTIVE_HIGH>;
+		eswin,reset-on-state = <0>;
+		eswin,reset-active-ms = <20>;
+		eswin,reset-delay-ms = <200>;
+		eswin,spi-byte-delay-us = <10>;
+		eswin,spi-block-delay-us = <10>;
+		eswin,suspend-mode = <2>;
+		eswin,fw_name = "EPH86XX_fw.bin";
+		eswin,input_name = "ESWIN EPH86XX Touchscreen";
+		eswin,panel-invert-x = <1>;
+		eswin,panel-invert-y = <0>;
+		eswin,panel-max-x = <1116>;
+		eswin,panel-max-y = <2484>;
+	};
+};
+
+&swr1 {
+	status = "okay";
+
+	/* WCD9378 RX */
+	wcd9378_rx: codec@0,4 {
+		compatible = "sdw20217011000";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	/* WCD9378 TX */
+	wcd9378_tx: codec@0,3 {
+		compatible = "sdw20217011000";
+		reg = <0 3>;
+
+		/*
+		 * WCD9378 TX port 1 (ADC1)          <=> SWR2 port 1 (SWRM_TX1)
+		 * WCD9378 TX port 2 (ADC2)          <=> SWR2 port 2 (SWRM_TX2)
+		 * WCD9378 TX port 3 (ADC3)          <=> SWR2 port 3 (SWRM_TX3)
+		 * WCD9378 TX port 4 (DMIC0,1, MBHC) <=> SWR2 port 2
+		 * WCD9378 TX port 5 (DMIC2..5)      <=> SWR2 port 3
+		 */
+		qcom,tx-port-mapping = <1 2 3 2 3>;
+	};
 };
 
 &tlmm {
 	gpio-reserved-ranges = <8 4>, /* Fingerprint SPI */
 			       <13 1>, /* NC */
 			       <63 2>; /* WLAN UART */
+
+	imu_int_default: imu-int-default-state {
+		/* INT1, push-pull active-high */
+		pins = "gpio72";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	imu_spi_default: imu-spi-default-state {
+		/* MISO, MOSI, CLK, CS_N */
+		pins = "gpio155", "gpio156", "gpio157", "gpio158";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	sensor_i2c_default: sensor-i2c-default-state {
+		/* SDA, SCL; external pull-ups to vreg_l10b */
+		pins = "gpio153", "gpio154";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ts_active: ts-irq-active-state {
+		pins = "gpio19";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ts_suspend: ts-irq-suspend-state {
+		pins = "gpio19";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	qup_uart11_sleep_cts: qup-uart11-sleep-cts-state {
+		pins = "gpio48";
+		function = "gpio";
+		/*
+		 * Configure a bias-bus-hold on CTS to lower power
+		 * usage when Bluetooth is turned off. Bus hold will
+		 * maintain a low power state regardless of whether
+		 * the Bluetooth module drives the pin in either
+		 * direction or leaves the pin fully unpowered.
+		 */
+		bias-bus-hold;
+	};
+
+	qup_uart11_sleep_rts: qup-uart11-sleep-rts-state {
+		pins = "gpio49";
+		function = "gpio";
+		/*
+		 * Configure pull-down on RTS. As RTS is active low
+		 * signal, pull it low to indicate the BT SoC that it
+		 * can wakeup the system anytime from suspend state by
+		 * pulling RX low (by sending wakeup bytes).
+		 */
+		bias-pull-down;
+	};
+
+	qup_uart11_sleep_tx: qup-uart11-sleep-tx-state {
+		pins = "gpio50";
+		function = "gpio";
+		/*
+		 * Configure pull-up on TX when it isn't actively driven
+		 * to prevent BT SoC from receiving garbage during sleep.
+		 */
+		bias-pull-up;
+	};
+
+	qup_uart11_sleep_rx: qup-uart11-sleep-rx-state {
+		pins = "gpio51";
+		function = "gpio";
+		/*
+		 * Configure a pull-up on RX. This is needed to avoid
+		 * garbage data when the TX pin of the Bluetooth module
+		 * is floating which may cause spurious wakeups.
+		 */
+		bias-pull-up;
+	};
+
+	bluetooth_enable_default: bluetooth-enable-default-state {
+		pins = "gpio53";
+		function = "gpio";
+		output-low;
+		bias-disable;
+	};
+
+	disp_reset_n_active: disp-reset-n-active-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	disp_reset_n_suspend: disp-reset-n-suspend-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 
 	sdc2_card_det_n: sdc2-card-det-state {
 		pins = "gpio65";
@@ -859,10 +1502,50 @@
 		drive-strength = <2>;
 		bias-disable;
 	};
+
+	mdp_vsync: mdp-vsync-state {
+		pins = "gpio129";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	wcd_reset_n_active: wcd-reset-n-active-state {
+		pins = "gpio162";
+		function = "gpio";
+		drive-strength = <16>;
+		output-high;
+	};
 };
 
 &uart5 {
 	status = "okay";
+};
+
+&uart11 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH 0>,
+			      <&tlmm 51 IRQ_TYPE_EDGE_FALLING>;
+
+	pinctrl-1 =  <&qup_uart11_sleep_cts>,
+		     <&qup_uart11_sleep_rts>,
+		     <&qup_uart11_sleep_tx>,
+		     <&qup_uart11_sleep_rx>;
+	pinctrl-names = "default",
+			"sleep";
+
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn6755-bt", "qcom,wcn6750-bt";
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+	};
 };
 
 &ufs_mem_hc {
@@ -903,4 +1586,137 @@
 	phys = <&pmiv0104_eusb2_repeater>;
 
 	status = "okay";
+};
+
+&wifi {
+	qcom,calibration-variant = "Fairphone_Gen_6";
+
+	status = "okay";
+};
+
+/*
+ * QSEECom pools and contract, and the FT9362 fingerprint sensor. These were
+ * device-tree overlays applied to the built DTB (luma/fp6/alpha1/dtb in the
+ * Alpha 1 tree). The pool node names and the aliases follow the vendor DT,
+ * which the bootloader reads (qcom,appsbl-qseecom-support).
+ */
+/ {
+	aliases {
+		qcom_qseecom = &qseecom;
+		qseecom_mem = &qseecom_apps_pool;
+		qseecom_ta_mem = &qseecom_ta_pool;
+	};
+
+	focalfp_ft9362: focalfp-ft9362 {
+		compatible = "focaltech,fp";
+		interrupt-parent = <&tlmm>;
+		interrupts = <75 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&tlmm 75 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 74 GPIO_ACTIVE_HIGH>;
+		vdd-gpios = <&tlmm 29 GPIO_ACTIVE_HIGH>;
+		focaltech_fp,irq-gpio = <&tlmm 75 GPIO_ACTIVE_HIGH>;
+		focaltech_fp,reset-gpio = <&tlmm 74 GPIO_ACTIVE_HIGH>;
+		focaltech_fp,vdd-gpio = <&tlmm 29 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "fpsensor_finger_rst_low",
+				"fpsensor_finger_rst_high",
+				"fpsensor_eint_as_int",
+				"fpsensor_finger_power_low",
+				"fpsensor_finger_power_high";
+		pinctrl-0 = <&fingerprint_pins_rst_output0>;
+		pinctrl-1 = <&fingerprint_pins_rst_output1>;
+		pinctrl-2 = <&fingerprint_pins_eint_as_int>;
+		pinctrl-3 = <&fingerprint_pins_power_output0>;
+		pinctrl-4 = <&fingerprint_pins_power_output1>;
+	};
+
+	reserved-memory {
+		/* QSEE application heap, 4 MiB-aligned, below 4 GiB for SCM's 32-bit DMA window */
+		qseecom_apps_pool: qseecom_region {
+			compatible = "shared-dma-pool";
+			size = <0x0 0x01400000>;
+			alignment = <0x0 0x00400000>;
+			alloc-ranges = <0x0 0x80000000 0x0 0x80000000>;
+			reusable;
+		};
+
+		/* QSEE trusted-application image staging */
+		qseecom_ta_pool: qseecom_ta_region {
+			compatible = "shared-dma-pool";
+			size = <0x0 0x01000000>;
+			alignment = <0x0 0x00400000>;
+			alloc-ranges = <0x0 0x80000000 0x0 0x80000000>;
+			reusable;
+		};
+	};
+};
+
+&scm {
+	luma,qsee-log-diagnostic;
+
+	qseecom-tee-heaps {
+		compatible = "luma,qseecom-tee-heaps";
+		luma,dedicated-heaps;
+		memory-region = <&qseecom_ta_pool>, <&qseecom_apps_pool>;
+		memory-region-names = "ta", "apps";
+	};
+};
+
+&soc {
+	qseecom: qseecom@c1700000 {
+		compatible = "qcom,qseecom";
+		memory-region = <&qseecom_apps_pool>;
+		qseecom_mem = <&qseecom_apps_pool>;
+		qseecom_ta_mem = <&qseecom_ta_pool>;
+		qcom,no-user-contig-mem-support;
+		qcom,hlos-num-ce-hw-instances = <1>;
+		qcom,hlos-ce-hw-instance = <0>;
+		qcom,qsee-ce-hw-instance = <0>;
+		qcom,disk-encrypt-pipe-pair = <2>;
+		qcom,no-clock-support;
+		qcom,appsbl-qseecom-support;
+		qcom,commonlib64-loaded-by-uefi;
+		qcom,qsee-reentrancy-support = <2>;
+	};
+};
+
+&tlmm {
+	fingerprint_pins_rst_output0: focaltech-reset-low-state {
+		pins = "gpio74";
+		function = "gpio";
+		drive-strength = <2>;
+		output-low;
+		bias-disable;
+	};
+
+	fingerprint_pins_rst_output1: focaltech-reset-high-state {
+		pins = "gpio74";
+		function = "gpio";
+		drive-strength = <2>;
+		output-high;
+		bias-disable;
+	};
+
+	fingerprint_pins_eint_as_int: focaltech-irq-active-state {
+		pins = "gpio75";
+		function = "gpio";
+		drive-strength = <2>;
+		input-enable;
+		bias-disable;
+	};
+
+	fingerprint_pins_power_output0: focaltech-power-low-state {
+		pins = "gpio29";
+		function = "gpio";
+		drive-strength = <2>;
+		output-low;
+		bias-disable;
+	};
+
+	fingerprint_pins_power_output1: focaltech-power-high-state {
+		pins = "gpio29";
+		function = "gpio";
+		drive-strength = <2>;
+		output-high;
+		bias-disable;
+	};
 };

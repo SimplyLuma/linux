@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Fingerprint driver configuration
+#
+menuconfig INPUT_FINGERPRINT
+	bool "Fingerprint"
+	default n
+	depends on OF && GPIOLIB
+	help
+	  Say Y here to expose fingerprint sensor drivers. Authentication also
+	  requires a reviewed userspace backend and secure matching policy.
+
+	  If unsure, say N.
+
+if INPUT_FINGERPRINT
+
+source "drivers/input/finger/focal_finger/Kconfig"
+
+endif
