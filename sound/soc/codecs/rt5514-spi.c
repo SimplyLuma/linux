@@ -511,21 +511,3 @@ module_spi_driver(rt5514_spi_driver);
 MODULE_DESCRIPTION("RT5514 SPI driver");
 MODULE_AUTHOR("Oder Chiou <oder_chiou@realtek.com>");
 MODULE_LICENSE("GPL v2");
-
-
-static u32 rt5514_spi_switch_mask;
-
-/*
- * Vendor-compatible arbitration: the codec's shared pins belong to the host
- * while any SPI user holds a mask, and to the DSP otherwise.
- */
-void rt5514_spi_request_switch(u32 mask, bool is_require)
-{
-	if (is_require)
-		rt5514_spi_switch_mask |= mask;
-	else
-		rt5514_spi_switch_mask &= ~mask;
-
-	rt5514_spi_bus_switch(rt5514_spi_switch_mask != 0);
-}
-EXPORT_SYMBOL_GPL(rt5514_spi_request_switch);
