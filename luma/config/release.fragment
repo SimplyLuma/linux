@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Merged last in a Luma kernel release, after luma.fragment and every
+# luma/config/<family>.fragment. It settles each option two family fragments
+# set differently, so the one release config does not depend on merge order.
+# A release build refuses a disagreement that is not settled here.
+#
+# Built in where a family needs the driver before its root filesystem
+# (no modules in its boot ramdisk); otherwise a module, as the Fairphone 6
+# runs it today.
+
+# milos, sm8550 =y; sm7250 =m.
+CONFIG_PHY_QCOM_EUSB2_REPEATER=y
+CONFIG_QCOM_ICC_BWMON=y
+CONFIG_QCOM_PMIC_GLINK=y
+CONFIG_QCOM_SOCINFO=y
+CONFIG_QCOM_STATS=y
+
+# milos =m; sm8550 =y. Not on the sm8550 boot path (UFS root).
+CONFIG_PHY_QCOM_QMP_COMBO=m
+CONFIG_PHY_QCOM_QMP_PCIE=m
+
+# sm7250 =m; sm8550 =y.
+CONFIG_QCOM_CPUCP_MBOX=m
+
+# sm7250 =y; sm8550 =m. The remoteprocs load firmware from the root
+# filesystem, so the driver loads after it; milos runs it as a module.
+CONFIG_QCOM_Q6V5_PAS=m
+
+# sm7250 =y; sm8550 =m. An audio codec, not on any boot path.
+CONFIG_SND_SOC_WCD938X_SDW=m
+
+# The zram default compressor is a choice: sm7250 picks LZ4, milos and
+# sm8550 pick zstd, as the Fairphone 6 runs it.
+# CONFIG_ZRAM_DEF_COMP_LZ4 is not set
+CONFIG_ZRAM_DEF_COMP_ZSTD=y
+
+# sm7250 asks for these built in, but a dependency of each is a module
+# (cfg80211 and mac80211; the SoC audio core), so they can only be modules.
+CONFIG_ATH10K=m
+CONFIG_ATH10K_SNOC=m
+CONFIG_SND_SOC_RT5514=m
+CONFIG_SND_SOC_RT5514_SPI=m
+CONFIG_SND_SOC_SM8250=m
