@@ -151,6 +151,24 @@ void rt5514_spi_bus_switch(bool host)
 	rt5514_set_gpio(RT5514_SPI_SWITCH_GPIO, !host);
 }
 EXPORT_SYMBOL_GPL(rt5514_spi_bus_switch);
+
+static u32 rt5514_spi_switch_mask;
+
+/*
+ * Vendor-compatible arbitration: the codec's shared pins belong to the host
+ * while any SPI user holds a mask, and to the DSP otherwise.
+ */
+void rt5514_spi_request_switch(u32 mask, bool is_require)
+{
+	if (is_require)
+		rt5514_spi_switch_mask |= mask;
+	else
+		rt5514_spi_switch_mask &= ~mask;
+
+	rt5514_spi_bus_switch(rt5514_spi_switch_mask != 0);
+}
+EXPORT_SYMBOL_GPL(rt5514_spi_request_switch);
+
 static const struct reg_default rt5514_reg[] = {
 	{RT5514_RESET,			0x00000000},
 	{RT5514_PWR_ANA1,		0x00808880},
