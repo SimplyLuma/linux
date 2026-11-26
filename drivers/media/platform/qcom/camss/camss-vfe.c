@@ -344,6 +344,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 	case CAMSS_2290:
 	case CAMSS_6150:
 	case CAMSS_6350:
+	case CAMSS_7250:
 	case CAMSS_7280:
 	case CAMSS_7635:
 	case CAMSS_8x96:
@@ -2006,6 +2007,7 @@ static int vfe_bpl_align_rdi(struct vfe_device *vfe)
 	switch (vfe->camss->res->version) {
 	case CAMSS_6150:
 	case CAMSS_6350:
+	case CAMSS_7250:
 	case CAMSS_7280:
 	case CAMSS_7635:
 	case CAMSS_8250:
