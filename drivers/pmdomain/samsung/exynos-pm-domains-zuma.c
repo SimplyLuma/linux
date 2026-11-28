@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 //
-// Power sequences of the Google Zumapro (Tensor G4) power domains.
+// Power sequences of the Google Tensor G3 (zuma) power domains.
 //
 // Copyright (c) 2026 Steffen Deusch
 //
@@ -9,6 +9,11 @@
 // option written before the domain goes down, and for the GPU pair the PLL,
 // mux and Q-channel handling around the transition.  The register names in
 // the comments are the vendor's.
+//
+// The tables were transcribed for Tensor G4 (zumapro), which has the same
+// 21 domains at the same PMU addresses with the same CMU and SYSREG
+// windows; Tensor G3 uses them unchanged (verified on husky: every domain
+// powers up and down, and s2idle and deep sleep complete).
 
 #include "exynos-pm-domains.h"
 
@@ -41,12 +46,12 @@
  * What every domain does: CONFIGURATION up and wait for STATUS to follow,
  * and the controller option of the domain's CMU down before CONFIGURATION.
  */
-static const struct exynos_pd_step zumapro_pd_on[] = {
+static const struct exynos_pd_step zuma_pd_on[] = {
 	PD_WRITE(PMU, PD_CONFIGURATION, PD_LOCAL_PWR_CFG, PD_LOCAL_PWR_CFG),
 	PD_WAIT(PMU, PD_STATUS, PD_LOCAL_PWR_CFG, PD_LOCAL_PWR_CFG),
 };
 
-static const struct exynos_pd_step zumapro_pd_off[] = {
+static const struct exynos_pd_step zuma_pd_off[] = {
 	PD_WRITE(CMU, CMU_CONTROLLER_OPTION, CMU_OPT_EN_MEM_PWR_GATING, 0),
 	PD_WRITE(PMU, PD_CONFIGURATION, PD_LOCAL_PWR_CFG, 0),
 	PD_WAIT(PMU, PD_STATUS, PD_LOCAL_PWR_CFG, 0),
@@ -67,7 +72,7 @@ static const struct exynos_pd_step zumapro_pd_off[] = {
  * restore also switches the G3DCORE muxes to their PLL side and waits for a
  * PLL that is enabled to lock, in the vendor's order.
  */
-static const struct exynos_pd_step zumapro_g3d_save[] = {
+static const struct exynos_pd_step zuma_g3d_save[] = {
 	PD_SAVE(CMU, 0x0000),	/* PLL_LOCKTIME_PLL_G3D */
 	PD_SAVE(CMU, 0x0008),	/* PLL_LOCKTIME_PLL_G3D_L2 */
 	PD_SAVE(CMU, 0x0080),	/* PLL_LOCKTIME_REG_PLL_G3D */
@@ -175,7 +180,7 @@ static const struct exynos_pd_step zumapro_g3d_save[] = {
  * goes off, then returned to a plain clock request, the muxes are switched
  * away from the PLLs and the PLLs parked.
  */
-static const struct exynos_pd_step zumapro_g3d_cores_on[] = {
+static const struct exynos_pd_step zuma_g3d_cores_on[] = {
 	PD_WRITE(CMU, 0x0104, U32_MAX, 0x38000003),	/* PLL_CON1_PLL_G3D */
 	PD_WRITE(CMU, 0x0100, PLL_CON0_MUX_SEL, PLL_CON0_MUX_SEL),	/* PLL_CON0_PLL_G3D */
 	PD_WRITE(CMU, 0x0184, U32_MAX, 0x38000003),	/* PLL_CON1_PLL_G3D_L2 */
@@ -191,7 +196,7 @@ static const struct exynos_pd_step zumapro_g3d_cores_on[] = {
 	PD_WAIT(PMU, PD_STATUS, PD_LOCAL_PWR_CFG, PD_LOCAL_PWR_CFG),
 };
 
-static const struct exynos_pd_step zumapro_g3d_cores_off[] = {
+static const struct exynos_pd_step zuma_g3d_cores_off[] = {
 	PD_WRITE(CMU, 0x3044, QCH_CON_MODE_MASK,	/* QCH_CON_GPU_QCH */
 		 QCH_CON_CLOCK_REQ | QCH_CON_IGNORE_FORCE_PM_EN),
 	PD_WRITE(PMU, PD_CONFIGURATION, PD_LOCAL_PWR_CFG, 0),
@@ -218,7 +223,7 @@ static const struct exynos_pd_step zumapro_g3d_cores_off[] = {
  * words of every block, which sit outside the CMU.
  */
 /* DPUB */
-static const struct exynos_pd_step zumapro_dpub_save[] = {
+static const struct exynos_pd_step zuma_dpub_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_DPUB_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_DPUB_DSIM_USER */
 	PD_SAVE(CMU, 0x0610),	/* PLL_CON0_MUX_CLKCMU_DPUB_NOC_USER */
@@ -238,7 +243,7 @@ static const struct exynos_pd_step zumapro_dpub_save[] = {
 };
 
 /* DPUF0 */
-static const struct exynos_pd_step zumapro_dpuf0_save[] = {
+static const struct exynos_pd_step zuma_dpuf0_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_DPUF0_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_DPUF0_NOC_USER */
 	PD_SAVE(CMU, 0x3044),	/* QCH_CON_DPUF0_CMU_DPUF0_QCH */
@@ -265,7 +270,7 @@ static const struct exynos_pd_step zumapro_dpuf0_save[] = {
 };
 
 /* DPUF1 */
-static const struct exynos_pd_step zumapro_dpuf1_save[] = {
+static const struct exynos_pd_step zuma_dpuf1_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_DPUF1_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_DPUF1_NOC_USER */
 	PD_SAVE(CMU, 0x303c),	/* QCH_CON_DPUF1_CMU_DPUF1_QCH */
@@ -290,7 +295,7 @@ static const struct exynos_pd_step zumapro_dpuf1_save[] = {
 };
 
 /* MFC */
-static const struct exynos_pd_step zumapro_mfc_save[] = {
+static const struct exynos_pd_step zuma_mfc_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_MFC_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_MFC_MFC_USER */
 	PD_SAVE(CMU, 0x300c),	/* QCH_CON_D_TZPC_MFC_QCH */
@@ -315,7 +320,7 @@ static const struct exynos_pd_step zumapro_mfc_save[] = {
 };
 
 /* HSI1 */
-static const struct exynos_pd_step zumapro_hsi1_save[] = {
+static const struct exynos_pd_step zuma_hsi1_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_HSI1_NOCP */
 	PD_SAVE(CMU, 0x1804),	/* CLK_CON_DIV_DIV_CLK_HSI1_NOC_LH */
 	PD_SAVE(CMU, 0x1808),	/* CLK_CON_DIV_CLK_HSI1_ALT */
@@ -370,7 +375,7 @@ static const struct exynos_pd_step zumapro_hsi1_save[] = {
  */
 
 /* G2D */
-static const struct exynos_pd_step zumapro_g2d_save[] = {
+static const struct exynos_pd_step zuma_g2d_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_G2D_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_G2D_G2D_USER */
 	PD_SAVE(CMU, 0x0610),	/* PLL_CON0_MUX_CLKCMU_G2D_JPEG_USER */
@@ -408,7 +413,7 @@ static const struct exynos_pd_step zumapro_g2d_save[] = {
 };
 
 /* GDC */
-static const struct exynos_pd_step zumapro_gdc_save[] = {
+static const struct exynos_pd_step zuma_gdc_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_GDC_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_GDC_GDC0_USER */
 	PD_SAVE(CMU, 0x0610),	/* PLL_CON0_MUX_CLKCMU_GDC_GDC1_USER */
@@ -466,7 +471,7 @@ static const struct exynos_pd_step zumapro_gdc_save[] = {
 };
 
 /* GSE */
-static const struct exynos_pd_step zumapro_gse_save[] = {
+static const struct exynos_pd_step zuma_gse_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_GSE_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_GSE_NOC_USER */
 	PD_SAVE(CMU, 0x3010),	/* QCH_CON_D_TZPC_GSE_QCH */
@@ -496,7 +501,7 @@ static const struct exynos_pd_step zumapro_gse_save[] = {
 };
 
 /* MCSC */
-static const struct exynos_pd_step zumapro_mcsc_save[] = {
+static const struct exynos_pd_step zuma_mcsc_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_MCSC_NOCP */
 	PD_SAVE(CMU, 0x0610),	/* PLL_CON0_MUX_CLKCMU_MCSC_NOC_USER */
 	PD_SAVE(CMU, 0x3014),	/* QCH_CON_D_TZPC_MCSC_QCH */
@@ -540,7 +545,7 @@ static const struct exynos_pd_step zumapro_mcsc_save[] = {
 };
 
 /* RGBP */
-static const struct exynos_pd_step zumapro_rgbp_save[] = {
+static const struct exynos_pd_step zuma_rgbp_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_RGBP_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_RGBP_MCFP_USER */
 	PD_SAVE(CMU, 0x0610),	/* PLL_CON0_MUX_CLKCMU_RGBP_RGBP_USER */
@@ -610,7 +615,7 @@ static const struct exynos_pd_step zumapro_rgbp_save[] = {
 };
 
 /* TNR */
-static const struct exynos_pd_step zumapro_tnr_save[] = {
+static const struct exynos_pd_step zuma_tnr_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_TNR_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_TNR_ALIGN_USER */
 	PD_SAVE(CMU, 0x0610),	/* PLL_CON0_MUX_CLKCMU_TNR_MERGE_USER */
@@ -683,7 +688,7 @@ static const struct exynos_pd_step zumapro_tnr_save[] = {
 };
 
 /* YUVP */
-static const struct exynos_pd_step zumapro_yuvp_save[] = {
+static const struct exynos_pd_step zuma_yuvp_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_YUVP_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_YUVP_NOC_USER */
 	PD_SAVE(CMU, 0x3018),	/* QCH_CON_D_TZPC_YUVP_QCH */
@@ -715,7 +720,7 @@ static const struct exynos_pd_step zumapro_yuvp_save[] = {
 };
 
 /* AUR */
-static const struct exynos_pd_step zumapro_aur_save[] = {
+static const struct exynos_pd_step zuma_aur_save[] = {
 	PD_SAVE(CMU, 0x0000),	/* PLL_LOCKTIME_PLL_AUR */
 	PD_SAVE(CMU, 0x0080),	/* PLL_LOCKTIME_REG_PLL_AUR */
 	PD_SAVE(CMU, 0x0108),	/* PLL_CON2_PLL_AUR */
@@ -775,7 +780,7 @@ static const struct exynos_pd_step zumapro_aur_save[] = {
 };
 
 /* BW */
-static const struct exynos_pd_step zumapro_bw_save[] = {
+static const struct exynos_pd_step zuma_bw_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_BW_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_BW_NOC_USER */
 	PD_SAVE(CMU, 0x3000),	/* DMYQCH_CON_BW_QCH */
@@ -799,7 +804,7 @@ static const struct exynos_pd_step zumapro_bw_save[] = {
 };
 
 /* EH */
-static const struct exynos_pd_step zumapro_eh_save[] = {
+static const struct exynos_pd_step zuma_eh_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_EH_NOCP */
 	PD_SAVE(CMU, 0x1804),	/* CLK_CON_DIV_DIV_CLK_EH_NOCP_LH */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_EH_NOC_USER */
@@ -828,7 +833,7 @@ static const struct exynos_pd_step zumapro_eh_save[] = {
 };
 
 /* ISPFE */
-static const struct exynos_pd_step zumapro_ispfe_save[] = {
+static const struct exynos_pd_step zuma_ispfe_save[] = {
 	PD_SAVE(CMU, 0x1800),	/* CLK_CON_DIV_DIV_CLK_ISPFE_DCPHY */
 	PD_SAVE(CMU, 0x1804),	/* CLK_CON_DIV_DIV_CLK_ISPFE_NOCP */
 	PD_SAVE(CMU, 0x0600),	/* PLL_CON0_MUX_CLKCMU_ISPFE_NOC_USER */
@@ -883,7 +888,7 @@ static const struct exynos_pd_step zumapro_ispfe_save[] = {
 };
 
 /* TPU */
-static const struct exynos_pd_step zumapro_tpu_save[] = {
+static const struct exynos_pd_step zuma_tpu_save[] = {
 	PD_SAVE(CMU, 0x0000),	/* PLL_LOCKTIME_PLL_TPU */
 	PD_SAVE(CMU, 0x0080),	/* PLL_LOCKTIME_REG_PLL_TPU */
 	PD_SAVE(CMU, 0x0108),	/* PLL_CON2_PLL_TPU */
@@ -950,7 +955,7 @@ static const struct exynos_pd_step zumapro_tpu_save[] = {
 };
 
 /* HSI0 */
-static const struct exynos_pd_step zumapro_hsi0_save[] = {
+static const struct exynos_pd_step zuma_hsi0_save[] = {
 	PD_SAVE(CMU, 0x0000),	/* PLL_LOCKTIME_PLL_USB */
 	PD_SAVE(CMU, 0x0080),	/* PLL_LOCKTIME_REG_PLL_USB */
 	PD_SAVE(CMU, 0x0108),	/* PLL_CON2_PLL_USB */
@@ -1039,68 +1044,68 @@ static const struct exynos_pd_step zumapro_hsi0_save[] = {
 	PD_SAVE(SYSREG, 0x0108),	/* MEMCLK */
 };
 
-const struct exynos_pd_sequences zumapro_pd_sequences[] = {
+const struct exynos_pd_sequences zuma_pd_sequences[] = {
 	/* G3D */
-	EXYNOS_PD_SEQUENCES(0x15461a80, zumapro_pd_on, zumapro_g3d_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15461a80, zuma_pd_on, zuma_g3d_save,
+			    zuma_pd_off),
 	/* EMBEDDED_G3D */
-	EXYNOS_PD_SEQUENCES_NO_SAVE(0x15461c80, zumapro_g3d_cores_on,
-				    zumapro_g3d_cores_off),
+	EXYNOS_PD_SEQUENCES_NO_SAVE(0x15461c80, zuma_g3d_cores_on,
+				    zuma_g3d_cores_off),
 	/* DPUB */
-	EXYNOS_PD_SEQUENCES(0x15461d00, zumapro_pd_on, zumapro_dpub_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15461d00, zuma_pd_on, zuma_dpub_save,
+			    zuma_pd_off),
 	/* DPUF0 */
-	EXYNOS_PD_SEQUENCES(0x15461d80, zumapro_pd_on, zumapro_dpuf0_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15461d80, zuma_pd_on, zuma_dpuf0_save,
+			    zuma_pd_off),
 	/* DPUF1 */
-	EXYNOS_PD_SEQUENCES(0x15461e00, zumapro_pd_on, zumapro_dpuf1_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15461e00, zuma_pd_on, zuma_dpuf1_save,
+			    zuma_pd_off),
 	/* MFC */
-	EXYNOS_PD_SEQUENCES(0x15462080, zumapro_pd_on, zumapro_mfc_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462080, zuma_pd_on, zuma_mfc_save,
+			    zuma_pd_off),
 	/* HSI1 */
-	EXYNOS_PD_SEQUENCES(0x15462b00, zumapro_pd_on, zumapro_hsi1_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462b00, zuma_pd_on, zuma_hsi1_save,
+			    zuma_pd_off),
 	/* G2D */
-	EXYNOS_PD_SEQUENCES(0x15461e80, zumapro_pd_on, zumapro_g2d_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15461e80, zuma_pd_on, zuma_g2d_save,
+			    zuma_pd_off),
 	/* GDC */
-	EXYNOS_PD_SEQUENCES(0x15461f00, zumapro_pd_on, zumapro_gdc_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15461f00, zuma_pd_on, zuma_gdc_save,
+			    zuma_pd_off),
 	/* GSE */
-	EXYNOS_PD_SEQUENCES(0x15461f80, zumapro_pd_on, zumapro_gse_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15461f80, zuma_pd_on, zuma_gse_save,
+			    zuma_pd_off),
 	/* MCSC */
-	EXYNOS_PD_SEQUENCES(0x15462000, zumapro_pd_on, zumapro_mcsc_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462000, zuma_pd_on, zuma_mcsc_save,
+			    zuma_pd_off),
 	/* RGBP */
-	EXYNOS_PD_SEQUENCES(0x15462100, zumapro_pd_on, zumapro_rgbp_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462100, zuma_pd_on, zuma_rgbp_save,
+			    zuma_pd_off),
 	/* TNR */
-	EXYNOS_PD_SEQUENCES(0x15462180, zumapro_pd_on, zumapro_tnr_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462180, zuma_pd_on, zuma_tnr_save,
+			    zuma_pd_off),
 	/* YUVP */
-	EXYNOS_PD_SEQUENCES(0x15462200, zumapro_pd_on, zumapro_yuvp_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462200, zuma_pd_on, zuma_yuvp_save,
+			    zuma_pd_off),
 	/* AOC */
-	EXYNOS_PD_SEQUENCES_NO_SAVE(0x15462280, zumapro_pd_on, zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES_NO_SAVE(0x15462280, zuma_pd_on, zuma_pd_off),
 	/* AUR */
-	EXYNOS_PD_SEQUENCES(0x15462300, zumapro_pd_on, zumapro_aur_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462300, zuma_pd_on, zuma_aur_save,
+			    zuma_pd_off),
 	/* BW */
-	EXYNOS_PD_SEQUENCES(0x15462380, zumapro_pd_on, zumapro_bw_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462380, zuma_pd_on, zuma_bw_save,
+			    zuma_pd_off),
 	/* EH */
-	EXYNOS_PD_SEQUENCES(0x15462400, zumapro_pd_on, zumapro_eh_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462400, zuma_pd_on, zuma_eh_save,
+			    zuma_pd_off),
 	/* ISPFE */
-	EXYNOS_PD_SEQUENCES(0x15462480, zumapro_pd_on, zumapro_ispfe_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462480, zuma_pd_on, zuma_ispfe_save,
+			    zuma_pd_off),
 	/* TPU */
-	EXYNOS_PD_SEQUENCES(0x15462500, zumapro_pd_on, zumapro_tpu_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462500, zuma_pd_on, zuma_tpu_save,
+			    zuma_pd_off),
 	/* HSI0 */
-	EXYNOS_PD_SEQUENCES(0x15462a80, zumapro_pd_on, zumapro_hsi0_save,
-			    zumapro_pd_off),
+	EXYNOS_PD_SEQUENCES(0x15462a80, zuma_pd_on, zuma_hsi0_save,
+			    zuma_pd_off),
 	{ /* sentinel */ },
 };

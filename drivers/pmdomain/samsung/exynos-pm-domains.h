@@ -100,6 +100,6 @@ struct exynos_pd_sequences {
 	.nr_off = ARRAY_SIZE(_off),					\
 }
 
-extern const struct exynos_pd_sequences zumapro_pd_sequences[];
+extern const struct exynos_pd_sequences zuma_pd_sequences[];
 
 #endif /* __EXYNOS_PM_DOMAINS_H */
