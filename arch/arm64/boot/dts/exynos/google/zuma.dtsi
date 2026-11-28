@@ -980,7 +980,7 @@
 			interrupts = <GIC_SPI 752 IRQ_TYPE_LEVEL_HIGH 0>;
 		};
 
-		sysmmu_bw: iommu@1A640000 {
+		sysmmu_bw: iommu@1a640000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1A640000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1058,7 +1058,7 @@
 			<58 STR_CFG(STR_SPTLB(0x00, 0x00), S2_EN, BL1, PREF_PRED, STLB_NONE, PTLB_NONE) DIR_WRITE STR_ID(0x1C) STR_MASK(0x3F)>;
 		};
 
-		sysmmu_g2d: iommu@1A870000 {
+		sysmmu_g2d: iommu@1a870000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1A870000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1232,7 +1232,7 @@
 
 		};
 
-		sysmmu_dpuf1: iommu@19C40000 {
+		sysmmu_dpuf1: iommu@19c40000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x19C40000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1329,7 +1329,7 @@
 			<29 STR_CFG(STR_SPTLB(0x0F, 0x0E), S2_EN, BL2, PREF_PRED, STLB_PREF, PTLB_PREF)	DIR_READ STR_ID(0x5D) STR_MASK(0x7F)>;
 		};
 
-		sysmmu_ispfe_s0: iommu@1C110000 {
+		sysmmu_ispfe_s0: iommu@1c110000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1C110000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1367,7 +1367,7 @@
 			sysmmu,ap-read-implies-write;
 		};
 
-		sysmmu_ispfe_s1: iommu@1C150000 {
+		sysmmu_ispfe_s1: iommu@1c150000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1C150000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1388,7 +1388,7 @@
 			sysmmu,ap-read-implies-write;
 		};
 
-		sysmmu_ispfe_s2: iommu@1C190000 {
+		sysmmu_ispfe_s2: iommu@1c190000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1C190000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1415,7 +1415,7 @@
 			sysmmu,ap-read-implies-write;
 		};
 
-		sysmmu_gse: iommu@1D870000 {
+		sysmmu_gse: iommu@1d870000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1D870000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1469,7 +1469,7 @@
 			sysmmu,ap-read-implies-write;
 		};
 
-		sysmmu_tpu: iommu@1A340000 {
+		sysmmu_tpu: iommu@1a340000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1A340000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1526,7 +1526,7 @@
 			sysmmu,hide-page-fault;
 		};
 
-		sysmmu_yuvp: iommu@1C870000 {
+		sysmmu_yuvp: iommu@1c870000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1C870000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1560,7 +1560,7 @@
 			sysmmu,async-fault;
 		};
 
-		sysmmu_tnr_s0: iommu@1CC80000 {
+		sysmmu_tnr_s0: iommu@1cc80000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1CC80000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1620,7 +1620,7 @@
 			sysmmu,ap-read-implies-write;
 		};
 
-		sysmmu_tnr_s1: iommu@1CCC0000 {
+		sysmmu_tnr_s1: iommu@1ccc0000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1CCC0000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1685,7 +1685,7 @@
 			sysmmu,ap-read-implies-write;
 		};
 
-		sysmmu_tnr_s2: iommu@1CD00000 {
+		sysmmu_tnr_s2: iommu@1cd00000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1CD00000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1728,7 +1728,7 @@
 			sysmmu,ap-read-implies-write;
 		};
 
-		sysmmu_rgbp_s0: iommu@1C4A0000 {
+		sysmmu_rgbp_s0: iommu@1c4a0000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1C4A0000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1770,7 +1770,7 @@
 			sysmmu,async-fault;
 		};
 
-		sysmmu_rgbp_s1: iommu@1C4E0000 {
+		sysmmu_rgbp_s1: iommu@1c4e0000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1C4E0000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1836,7 +1836,7 @@
 			sysmmu,async-fault;
 		};
 
-		sysmmu_misc: iommu@101C0000 {
+		sysmmu_misc: iommu@101c0000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x101C0000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1862,7 +1862,7 @@
 			<6 STR_CFG(STR_SPTLB(0x00, 0x05), S2_EN, BL8, PREF_PRED, STLB_NONE, PTLB_NONE) DIR_RW STR_ID(0x06) STR_MASK(0x07)>;
 		};
 
-		sysmmu_mfc: iommu@1A470000 {
+		sysmmu_mfc: iommu@1a470000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1A470000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -1883,7 +1883,7 @@
 			pmmu1,default_stream = <STR_CFG(STR_SPTLB(0x00, 0x00), S2_EN, BL8, PREF_PRED, STLB_NONE, PTLB_NONE)>;
 		};
 
-		sysmmu_mcsc: iommu@1D0A0000 {
+		sysmmu_mcsc: iommu@1d0a0000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1D0A0000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -2078,7 +2078,7 @@
 			interrupt-names = "aoc_a32", "aoc_f1", "aoc_p6";
 		};
 
-		sysmmu_gdc: iommu@1D4C0000 {
+		sysmmu_gdc: iommu@1d4c0000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x1D4C0000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -2156,7 +2156,7 @@
 			sysmmu,async-fault;
 		};
 
-		sysmmu_eh: iommu@16C40000 {
+		sysmmu_eh: iommu@16c40000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x16C40000 0x10000>;
 			clocks = <&ext_24_5m>;
@@ -2181,7 +2181,7 @@
 			<4 STR_CFG(STR_SPTLB(0x00, 0x00), S2_EN, BL1, PREF_PRED, STLB_PREF, PTLB_PREF) DIR_RW STR_ID(0x20) STR_MASK(0x60)>;
 		};
 
-		sysmmu_aur: iommu@20A50000 {
+		sysmmu_aur: iommu@20a50000 {
 			compatible = "samsung,exynos-sysmmu";
 			reg = <0x20A50000 0x10000>;
 			clocks = <&ext_24_5m>;
