@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/google,zuma-aoc-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor G3 (zuma) AoC sound card
+
+maintainers:
+  - Joshndroid <fmxjoshiewah@gmail.com>
+
+description:
+  ALSA card for audio routed through the AoC's audio DSP. Playback and
+  capture streams go to the AoC over its audio services; the AoC drives the
+  board's amplifiers over TDM.
+
+properties:
+  compatible:
+    const: google,zuma-aoc-sound
+
+  google,aoc:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The AoC that runs the audio DSP.
+
+  speakers:
+    type: object
+    additionalProperties: false
+    description: Speaker amplifiers on the AoC's TDM bus.
+    properties:
+      sound-dai:
+        minItems: 1
+        maxItems: 2
+        description: The amplifier DAIs; an amplifier with
+          cirrus,right-channel-amp takes TDM slot 1, any other slot 0.
+    required:
+      - sound-dai
+
+required:
+  - compatible
+  - google,aoc
+
+additionalProperties: false
+
+examples:
+  - |
+    aoc-sound {
+        compatible = "google,zuma-aoc-sound";
+        google,aoc = <&aoc>;
+
+        speakers {
+            sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>;
+        };
+    };
