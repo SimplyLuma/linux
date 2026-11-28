@@ -2334,7 +2334,7 @@
 		};
 
 		tmu_top: tmu@100a0000 {
-			compatible = "google,zumapro-tmu-top";
+			compatible = "google,zuma-tmu-top";
 			reg = <0x100a0000 0x800>;
 			interrupts = <GIC_SPI 787 IRQ_TYPE_LEVEL_HIGH 0>;
 			samsung,acpm-ipc = <&acpm_ipc>;
@@ -2342,7 +2342,7 @@
 		};
 
 		tmu_sub: tmu@100b0000 {
-			compatible = "google,zumapro-tmu-sub";
+			compatible = "google,zuma-tmu-sub";
 			reg = <0x100b0000 0x800>;
 			interrupts = <GIC_SPI 804 IRQ_TYPE_LEVEL_HIGH 0>;
 			samsung,acpm-ipc = <&acpm_ipc>;

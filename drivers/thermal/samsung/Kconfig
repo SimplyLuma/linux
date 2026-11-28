@@ -19,7 +19,7 @@ config EXYNOS_ACPM_THERMAL
 	help
 	  Support for the Thermal Management Unit (TMU) on Samsung Exynos SoCs
 	  where the TMU is owned by the ACPM firmware, such as the Google Tensor
-	  G4 (zumapro).  Temperature reads, trip thresholds and interrupt
+	  G3 (zuma).  Temperature reads, trip thresholds and interrupt
 	  control go to the firmware over ACPM IPC; the AP maps only the TMU
 	  INTPEND registers and takes the TMU interrupt, so trip crossings are
 	  delivered as interrupts rather than found by polling.

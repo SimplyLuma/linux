@@ -23,7 +23,7 @@ description: |
   - are handled by the ACPM firmware. The AP coordinates these
   operations through the ACPM IPC protocol.
 
-  zumapro instantiates the block twice: the TOP instance covers the three
+  zuma instantiates the block twice: the TOP instance covers the three
   CPU clusters, the SUB instance the GPU, ISP, TPU and AUR zones. Each
   instance numbers its thermal-sensor cells from zero.
 
@@ -31,8 +31,8 @@ properties:
   compatible:
     enum:
       - google,gs101-tmu-top
-      - google,zumapro-tmu-top
-      - google,zumapro-tmu-sub
+      - google,zuma-tmu-top
+      - google,zuma-tmu-sub
 
   reg:
     maxItems: 1

@@ -42,27 +42,27 @@
  * TMU_SUB the four accelerator zones; the two instances have independent
  * register blocks, so the overlapping probe numbers do not collide.
  */
-#define ZUMAPRO_BIG_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(1) |	\
+#define ZUMA_BIG_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(1) |	\
 				   EXYNOS_TMU_SENSOR(2))
-#define ZUMAPRO_MID_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(4) |	\
+#define ZUMA_MID_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(4) |	\
 				   EXYNOS_TMU_SENSOR(5) |	\
 				   EXYNOS_TMU_SENSOR(6) |	\
 				   EXYNOS_TMU_SENSOR(7))
-#define ZUMAPRO_LIT_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(8) |	\
+#define ZUMA_LIT_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(8) |	\
 				   EXYNOS_TMU_SENSOR(9))
-#define ZUMAPRO_G3D_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(10) |	\
+#define ZUMA_G3D_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(10) |	\
 				   EXYNOS_TMU_SENSOR(11) |	\
 				   EXYNOS_TMU_SENSOR(12))
-#define ZUMAPRO_ISP_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(14))
-#define ZUMAPRO_TPU_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(2) |	\
+#define ZUMA_ISP_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(14))
+#define ZUMA_TPU_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(2) |	\
 				   EXYNOS_TMU_SENSOR(3) |	\
 				   EXYNOS_TMU_SENSOR(4))
-#define ZUMAPRO_AUR_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(6) |	\
+#define ZUMA_AUR_SENSOR_MASK	  (EXYNOS_TMU_SENSOR(6) |	\
 				   EXYNOS_TMU_SENSOR(7) |	\
 				   EXYNOS_TMU_SENSOR(8))
 
-/* zumapro: P0_INTPEND at 0x0128, stride 0x40 (gs101 uses 0x00f8 / 0x50) */
-#define ZUMAPRO_REG_INTPEND(i)		((i) * 0x40 + 0x128)
+/* zuma: P0_INTPEND at 0x0128, stride 0x40 (gs101 uses 0x00f8 / 0x50) */
+#define ZUMA_REG_INTPEND(i)		((i) * 0x40 + 0x128)
 
 enum {
 	P0_INTPEND,
@@ -129,52 +129,52 @@ struct acpm_tmu_driver_data {
  * ISP 4, TPU 5, AUR 6); the DT thermal-sensor cell is the index into this
  * array, i.e. local to the TMU instance.
  */
-static const struct acpm_tmu_sensor_group zumapro_top_sensor_groups[] = {
-	ACPM_TMU_SENSOR_GROUP(ZUMAPRO_BIG_SENSOR_MASK, 0),
-	ACPM_TMU_SENSOR_GROUP(ZUMAPRO_MID_SENSOR_MASK, 1),
-	ACPM_TMU_SENSOR_GROUP(ZUMAPRO_LIT_SENSOR_MASK, 2),
+static const struct acpm_tmu_sensor_group zuma_top_sensor_groups[] = {
+	ACPM_TMU_SENSOR_GROUP(ZUMA_BIG_SENSOR_MASK, 0),
+	ACPM_TMU_SENSOR_GROUP(ZUMA_MID_SENSOR_MASK, 1),
+	ACPM_TMU_SENSOR_GROUP(ZUMA_LIT_SENSOR_MASK, 2),
 };
 
-static const struct acpm_tmu_sensor_group zumapro_sub_sensor_groups[] = {
-	ACPM_TMU_SENSOR_GROUP(ZUMAPRO_G3D_SENSOR_MASK, 3),
-	ACPM_TMU_SENSOR_GROUP(ZUMAPRO_ISP_SENSOR_MASK, 4),
-	ACPM_TMU_SENSOR_GROUP(ZUMAPRO_TPU_SENSOR_MASK, 5),
-	ACPM_TMU_SENSOR_GROUP(ZUMAPRO_AUR_SENSOR_MASK, 6),
+static const struct acpm_tmu_sensor_group zuma_sub_sensor_groups[] = {
+	ACPM_TMU_SENSOR_GROUP(ZUMA_G3D_SENSOR_MASK, 3),
+	ACPM_TMU_SENSOR_GROUP(ZUMA_ISP_SENSOR_MASK, 4),
+	ACPM_TMU_SENSOR_GROUP(ZUMA_TPU_SENSOR_MASK, 5),
+	ACPM_TMU_SENSOR_GROUP(ZUMA_AUR_SENSOR_MASK, 6),
 };
 
-static const struct reg_field zumapro_reg_fields[REG_INTPEND_COUNT] = {
-	[P0_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(0), 0, 31),
-	[P1_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(1), 0, 31),
-	[P2_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(2), 0, 31),
-	[P3_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(3), 0, 31),
-	[P4_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(4), 0, 31),
-	[P5_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(5), 0, 31),
-	[P6_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(6), 0, 31),
-	[P7_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(7), 0, 31),
-	[P8_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(8), 0, 31),
-	[P9_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(9), 0, 31),
-	[P10_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(10), 0, 31),
-	[P11_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(11), 0, 31),
-	[P12_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(12), 0, 31),
-	[P13_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(13), 0, 31),
-	[P14_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(14), 0, 31),
-	[P15_INTPEND] = REG_FIELD(ZUMAPRO_REG_INTPEND(15), 0, 31),
+static const struct reg_field zuma_reg_fields[REG_INTPEND_COUNT] = {
+	[P0_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(0), 0, 31),
+	[P1_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(1), 0, 31),
+	[P2_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(2), 0, 31),
+	[P3_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(3), 0, 31),
+	[P4_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(4), 0, 31),
+	[P5_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(5), 0, 31),
+	[P6_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(6), 0, 31),
+	[P7_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(7), 0, 31),
+	[P8_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(8), 0, 31),
+	[P9_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(9), 0, 31),
+	[P10_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(10), 0, 31),
+	[P11_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(11), 0, 31),
+	[P12_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(12), 0, 31),
+	[P13_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(13), 0, 31),
+	[P14_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(14), 0, 31),
+	[P15_INTPEND] = REG_FIELD(ZUMA_REG_INTPEND(15), 0, 31),
 };
 
-static const struct acpm_tmu_driver_data acpm_tmu_zumapro_top = {
-	.reg_fields = zumapro_reg_fields,
-	.sensor_groups = zumapro_top_sensor_groups,
-	.num_sensor_groups = ARRAY_SIZE(zumapro_top_sensor_groups),
+static const struct acpm_tmu_driver_data acpm_tmu_zuma_top = {
+	.reg_fields = zuma_reg_fields,
+	.sensor_groups = zuma_top_sensor_groups,
+	.num_sensor_groups = ARRAY_SIZE(zuma_top_sensor_groups),
 	.mbox_chan_id = 9,
-	.max_register = ZUMAPRO_REG_INTPEND(15),
+	.max_register = ZUMA_REG_INTPEND(15),
 };
 
-static const struct acpm_tmu_driver_data acpm_tmu_zumapro_sub = {
-	.reg_fields = zumapro_reg_fields,
-	.sensor_groups = zumapro_sub_sensor_groups,
-	.num_sensor_groups = ARRAY_SIZE(zumapro_sub_sensor_groups),
+static const struct acpm_tmu_driver_data acpm_tmu_zuma_sub = {
+	.reg_fields = zuma_reg_fields,
+	.sensor_groups = zuma_sub_sensor_groups,
+	.num_sensor_groups = ARRAY_SIZE(zuma_sub_sensor_groups),
 	.mbox_chan_id = 9,
-	.max_register = ZUMAPRO_REG_INTPEND(15),
+	.max_register = ZUMA_REG_INTPEND(15),
 };
 
 static int acpm_tmu_op_tz_control(struct acpm_tmu_sensor *sensor, bool on)
@@ -439,11 +439,11 @@ static irqreturn_t acpm_tmu_thread_fn(int irq, void *id)
 
 static const struct of_device_id acpm_tmu_match[] = {
 	{
-		.compatible = "google,zumapro-tmu-top",
-		.data = &acpm_tmu_zumapro_top,
+		.compatible = "google,zuma-tmu-top",
+		.data = &acpm_tmu_zuma_top,
 	}, {
-		.compatible = "google,zumapro-tmu-sub",
-		.data = &acpm_tmu_zumapro_sub,
+		.compatible = "google,zuma-tmu-sub",
+		.data = &acpm_tmu_zuma_sub,
 	},
 	{ /* sentinel */ },
 };
@@ -507,11 +507,9 @@ static int acpm_tmu_probe(struct platform_device *pdev)
 				     "Unable to map syscon registers\n");
 
 	/*
-	 * The TMU APB PCLK gates the INTPEND reads.  zumapro has no CMU_MISC
-	 * TMU gates modelled yet, and the bootloader leaves the clock running
-	 * -- our IPC-only reads have relied on that since bring-up.  Treat the
-	 * clock as optional until those gates exist; see
-	 * research/thermal-acpm-tmu.md (TRACE NEEDED).
+	 * The TMU APB PCLK gates the INTPEND reads.  zuma has no CMU_MISC
+	 * TMU gates modelled yet, and the bootloader leaves the clock running,
+	 * so treat the clock as optional until those gates exist.
 	 */
 	priv->clk = devm_clk_get_optional(dev, NULL);
 	if (IS_ERR(priv->clk))
