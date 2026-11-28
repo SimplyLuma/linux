@@ -57,7 +57,9 @@ properties:
 
     properties:
       compatible:
-        const: samsung,s2mpg10-pmic
+        enum:
+          - samsung,s2mpg10-pmic
+          - samsung,s2mpg14-pmic
 
   pmic-2:
     description: Child node describing the sub PMIC.
@@ -66,7 +68,9 @@ properties:
 
     properties:
       compatible:
-        const: samsung,s2mpg11-pmic
+        enum:
+          - samsung,s2mpg11-pmic
+          - samsung,s2mpg15-pmic
 
   shmem:
     description:
@@ -80,6 +84,34 @@ required:
   - "#clock-cells"
   - mboxes
   - shmem
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: google,zuma-acpm-ipc
+    then:
+      properties:
+        pmic: false
+        pmic-1:
+          properties:
+            compatible:
+              const: samsung,s2mpg14-pmic
+        pmic-2:
+          properties:
+            compatible:
+              const: samsung,s2mpg15-pmic
+    else:
+      properties:
+        pmic-1:
+          properties:
+            compatible:
+              const: samsung,s2mpg10-pmic
+        pmic-2:
+          properties:
+            compatible:
+              const: samsung,s2mpg11-pmic
 
 additionalProperties: false
 
