@@ -122,7 +122,6 @@
 #define S3C64XX_SPI_TRAILCNT_OFF	19
 
 #define S3C64XX_SPI_POLLING_SIZE	32
-#define S3C64XX_SPI_MAX_CS_DELAY_US	20
 
 #define msecs_to_loops(t) (loops_per_jiffy / 1000 * HZ * t)
 #define is_polling(x)	(x->cntrlr_info->polling)
@@ -374,18 +373,9 @@ static void s3c64xx_spi_set_packet_count(struct s3c64xx_spi_driver_data *sdd,
 
 static u32 s3c64xx_spi_cs_setup_delay_ns(struct spi_device *spi)
 {
-	struct s3c64xx_spi_csinfo *cs = spi_get_ctldata(spi);
-	int delay_ns;
-	u32 delay = 0;
+	int delay_ns = spi_delay_to_ns(&spi->cs_setup, NULL);
 
-	delay_ns = spi_delay_to_ns(&spi->cs_setup, NULL);
-	if (delay_ns > 0)
-		delay = delay_ns;
-
-	if (cs)
-		delay = max(delay, cs->cs_setup_delay_ns);
-
-	return delay;
+	return delay_ns > 0 ? delay_ns : 0;
 }
 
 static bool s3c64xx_spi_force_manual_cs(struct spi_device *spi)
@@ -1041,7 +1031,6 @@ static struct s3c64xx_spi_csinfo *s3c64xx_get_target_ctrldata(
 	struct device_node *target_np;
 	u32 fb_delay = 0;
 	u32 cs_mode;
-	u32 cs_delay_us;
 
 	target_np = spi->dev.of_node;
 	if (!target_np) {
@@ -1066,11 +1055,6 @@ static struct s3c64xx_spi_csinfo *s3c64xx_get_target_ctrldata(
 	if (!of_property_read_u32(data_np, "samsung,spi-chip-select-mode",
 				  &cs_mode) && cs_mode == 0)
 		cs->manual_cs = true;
-
-	if (!of_property_read_u32(data_np, "cs-clock-delay", &cs_delay_us))
-		cs->cs_setup_delay_ns =
-			min(cs_delay_us, (u32)S3C64XX_SPI_MAX_CS_DELAY_US) *
-			NSEC_PER_USEC;
 
 	return cs;
 }

@@ -30,4 +30,15 @@ properties:
         enum: [0, 1, 2, 3]
         default: 0
 
+      samsung,spi-chip-select-mode:
+        description: |
+          How the controller drives this device's native chip select:
+           - 0: manually, held asserted for the whole message.
+           - 1: automatically, per transfer.
+          A device that needs a chip-select setup delay
+          (spi-cs-setup-delay-ns) is always driven manually.
+        $ref: /schemas/types.yaml#/definitions/uint32
+        enum: [0, 1]
+        default: 1
+
 additionalProperties: true

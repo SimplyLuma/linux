@@ -159,7 +159,6 @@
 
 		controller-data {
 			samsung,spi-feedback-delay = <1>;
-			samsung,spi-chip-select-mode = <2>;
 		};
 	};
 };
@@ -1159,12 +1158,8 @@
 		 */
 		panel = <&panel0>;
 		goog,tbn-enabled;
-
-		controller-data {
-			samsung,spi-feedback-delay = <0>;
-			samsung,spi-chip-select-mode = <0>;
-			cs-clock-delay = <2>;
-		};
+		/* native chip select, held manually, 2 us before SCK starts */
+		spi-cs-setup-delay-ns = <2000>;
 	};
 };
 
