@@ -128,7 +128,7 @@ config S5300_MODEM
 	depends on PCI
 	help
 	  Boot driver for the Samsung Exynos Modem 5300 attached over PCIe on
-	  Google Tensor G4 (zumapro) boards. Stages the first-stage CP
+	  Google Tensor G3 (zuma) boards. Stages the first-stage CP
 	  bootloader, runs the shared-memory boot handshake to bring the CP
 	  ONLINE, and exposes the umts_router AT control channel as a WWAN
 	  port. The IP data path is not implemented yet.

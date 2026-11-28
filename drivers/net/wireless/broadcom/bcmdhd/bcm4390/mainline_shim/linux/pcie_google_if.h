@@ -5,7 +5,7 @@
  * komodo (zumapro) uses the mainline pci-exynos host controller. The downstream
  * Exynos/Google PCIe root-complex power API is not ported wholesale; instead
  * these thin wrappers map dhd_custom_google.c's RC coupling onto pci-exynos's
- * exported Wi-Fi runtime-relink API (zumapro_pcie_wifi_*), so dhd's D3 PCIe
+ * exported Wi-Fi runtime-relink API (zuma_pcie_wifi_*), so dhd's D3 PCIe
  * power management (suspend parks the link, resume must retrain it) actually
  * works. A stubbed resume (the earlier no-op) left the endpoint stuck after the
  * BCM4390 firmware parked its link on D3_INFORM: "Unable to change power state
@@ -13,7 +13,7 @@
  *
  * ch_num is the PCIe domain of the Wi-Fi endpoint; the EP lives at domain:1:00.0
  * and its RC controller is the host bridge's parent (the pci-exynos platform
- * device that zumapro_pcie_from_dev() keys on). See dhd-bcm4390-integration.
+ * device that zuma_pcie_from_dev() keys on). See dhd-bcm4390-integration.
  */
 #ifndef _MAINLINE_PCIE_GOOGLE_IF_STUB_H_
 #define _MAINLINE_PCIE_GOOGLE_IF_STUB_H_
@@ -23,12 +23,12 @@
 #include <linux/errno.h>
 
 /* pci-exynos exported Wi-Fi runtime relink API (drivers/pci/controller/dwc). */
-extern int zumapro_pcie_wifi_link_up(struct device *rc_dev);
-extern int zumapro_pcie_wifi_link_down(struct device *rc_dev);
-extern int zumapro_pcie_wifi_link_status(struct device *rc_dev);
-extern int zumapro_pcie_wifi_l1ss_enable(struct device *rc_dev);
-extern int zumapro_pcie_wifi_l1ss_disable(struct device *rc_dev);
-extern int zumapro_pcie_wifi_l1_exit(struct device *rc_dev);
+extern int zuma_pcie_wifi_link_up(struct device *rc_dev);
+extern int zuma_pcie_wifi_link_down(struct device *rc_dev);
+extern int zuma_pcie_wifi_link_status(struct device *rc_dev);
+extern int zuma_pcie_wifi_l1ss_enable(struct device *rc_dev);
+extern int zuma_pcie_wifi_l1ss_disable(struct device *rc_dev);
+extern int zuma_pcie_wifi_l1_exit(struct device *rc_dev);
 
 enum google_pcie_callback_type {
 	GPCIE_CB_LINK_DOWN = 0,
@@ -71,8 +71,8 @@ static inline int google_pcie_wifi_l1ss(int ch_num, int enable)
 
 	if (!rc)
 		return -ENODEV;
-	return enable ? zumapro_pcie_wifi_l1ss_enable(rc)
-		      : zumapro_pcie_wifi_l1ss_disable(rc);
+	return enable ? zuma_pcie_wifi_l1ss_enable(rc)
+		      : zuma_pcie_wifi_l1ss_disable(rc);
 }
 
 /* Transient SW L1-exit (downstream exynos_pcie_l1_exit): force LTSSM to L0,
@@ -86,7 +86,7 @@ static inline int google_pcie_wifi_l1_exit(int ch_num)
 
 	if (!rc)
 		return -ENODEV;
-	return zumapro_pcie_wifi_l1_exit(rc);
+	return zuma_pcie_wifi_l1_exit(rc);
 }
 
 /* Link-down / completion-timeout callbacks: pci-exynos surfaces link-down via
@@ -108,7 +108,7 @@ static inline int google_pcie_link_status(int ch_num)
 {
 	struct device *rc = google_pcie_wifi_rc_dev(ch_num);
 
-	return rc ? zumapro_pcie_wifi_link_status(rc) : 0;
+	return rc ? zuma_pcie_wifi_link_status(rc) : 0;
 }
 
 /* 0 == success. Retrain the parked link back to L0 (dhd D3 resume). */
@@ -116,7 +116,7 @@ static inline int google_pcie_rc_poweron(int ch_num)
 {
 	struct device *rc = google_pcie_wifi_rc_dev(ch_num);
 
-	return rc ? zumapro_pcie_wifi_link_up(rc) : -ENODEV;
+	return rc ? zuma_pcie_wifi_link_up(rc) : -ENODEV;
 }
 
 static inline void google_pcie_rc_poweroff(int ch_num)
@@ -124,7 +124,7 @@ static inline void google_pcie_rc_poweroff(int ch_num)
 	struct device *rc = google_pcie_wifi_rc_dev(ch_num);
 
 	if (rc)
-		zumapro_pcie_wifi_link_down(rc);
+		zuma_pcie_wifi_link_down(rc);
 }
 
 /* The warm retrain preserves the endpoint's trained link speed, so the speed
@@ -134,7 +134,7 @@ static inline int google_pcie_poweron_withspeed(int ch_num, int speed)
 	struct device *rc = google_pcie_wifi_rc_dev(ch_num);
 
 	(void)speed;
-	return rc ? zumapro_pcie_wifi_link_up(rc) : -ENODEV;
+	return rc ? zuma_pcie_wifi_link_up(rc) : -ENODEV;
 }
 
 static inline void google_pcie_dump_debug(int num)

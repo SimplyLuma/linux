@@ -48,7 +48,7 @@
 #include <linux/of_platform.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
-#include <linux/pcie-zumapro.h>
+#include <linux/pcie-zuma.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/skbuff.h>
@@ -91,7 +91,7 @@
 /*
  * The mask ROM only tolerates MME=2 (exactly four vectors); MAIN raises
  * INIT_START on MSI message-data base 4, so the RC reserves vectors 0-3 first
- * (zumapro_pcie_reserve_msi_base) and the modem's four land at base 4.
+ * (zuma_pcie_reserve_msi_base) and the modem's four land at base 4.
  */
 #define S5XXX_MSI_VECTORS		4
 
@@ -950,7 +950,7 @@ static void s5xxx_send_ipc_irq(struct s5xxx_modem *sm, u32 val)
 		 * edge drives s5xxx_pm_work(), which relinks and flushes the reserved
 		 * doorbell -- exactly the CP-initiated wake path.
 		 */
-		zumapro_pcie_modem_wake(sm->rc_dev);
+		zuma_pcie_modem_wake(sm->rc_dev);
 	}
 }
 
@@ -967,7 +967,7 @@ static void s5xxx_relink_restore(struct s5xxx_modem *sm)
 	pci_set_power_state(sm->pdev, PCI_D0);
 	pci_restore_state(sm->pdev);
 	pci_set_master(sm->pdev);
-	zumapro_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
+	zuma_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
 	s5xxx_program_doorbell_bar(sm);
 	s5xxx_open_bridge_window(sm);
 	s5xxx_verify_msi_target(sm);
@@ -1097,7 +1097,7 @@ static void s5xxx_pm_work(struct work_struct *work)
 	spin_unlock_irqrestore(&sm->lock, flags);
 
 	if (recheck && sm->link_up &&
-	    !zumapro_pcie_modem_link_active(sm->rc_dev)) {
+	    !zuma_pcie_modem_link_active(sm->rc_dev)) {
 		spin_lock_irqsave(&sm->lock, flags);
 		sm->link_up = false;
 		spin_unlock_irqrestore(&sm->lock, flags);
@@ -1107,7 +1107,7 @@ static void s5xxx_pm_work(struct work_struct *work)
 	if (want_up && !sm->link_up &&
 	    sm->relink_failures < S5XXX_RELINK_FAIL_LIMIT &&
 	    gpiod_get_value_cansleep(sm->cp2ap_wakeup)) {
-		if (zumapro_pcie_modem_link_up(sm->rc_dev) == 0) {
+		if (zuma_pcie_modem_link_up(sm->rc_dev) == 0) {
 			s5xxx_relink_restore(sm);
 			spin_lock_irqsave(&sm->lock, flags);
 			sm->link_up = true;
@@ -1190,7 +1190,7 @@ static void s5xxx_pm_work(struct work_struct *work)
 			spin_unlock_irqrestore(&sm->lock, flags);
 
 			if (park) {
-				zumapro_pcie_modem_link_down(sm->rc_dev);
+				zuma_pcie_modem_link_down(sm->rc_dev);
 				dev_dbg(sm->dev, "CP sleep: link down (parked)\n");
 			}
 		}
@@ -1214,7 +1214,7 @@ static void s5xxx_pm_work(struct work_struct *work)
 		 */
 		sm->link_up = false;
 		spin_unlock_irqrestore(&sm->lock, flags);
-		zumapro_pcie_modem_wake(sm->rc_dev);
+		zuma_pcie_modem_wake(sm->rc_dev);
 	} else {
 		spin_unlock_irqrestore(&sm->lock, flags);
 	}
@@ -4029,7 +4029,7 @@ static int s5xxx_boot_bootloader(struct s5xxx_modem *sm)
 		 * retry the download once.
 		 */
 		dev_warn(sm->dev, "boot wedged; escalating to a CP power cycle\n");
-		ret = zumapro_pcie_modem_power_cycle(sm->rc_dev);
+		ret = zuma_pcie_modem_power_cycle(sm->rc_dev);
 		if (ret) {
 			dev_err(sm->dev, "post-power-cycle relink failed: %d\n",
 				ret);
@@ -4051,7 +4051,7 @@ static int s5xxx_boot_bootloader(struct s5xxx_modem *sm)
 		pci_restore_state(pdev);
 		pci_set_master(pdev);
 		s5xxx_open_bridge_window(sm);
-		zumapro_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
+		zuma_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
 		s5xxx_verify_msi_target(sm);
 	}
 }
@@ -4136,7 +4136,7 @@ static int s5xxx_dump_boot(struct s5xxx_modem *sm)
 	sm->link_up = true;
 
 	dev_info(sm->dev, "dump boot: resetting the CP into minidump mode\n");
-	ret = zumapro_pcie_modem_dump_reset(sm->rc_dev);
+	ret = zuma_pcie_modem_dump_reset(sm->rc_dev);
 	if (ret) {
 		dev_err(sm->dev, "dump boot: reset/relink failed: %d\n", ret);
 		goto out;
@@ -4144,7 +4144,7 @@ static int s5xxx_dump_boot(struct s5xxx_modem *sm)
 	pci_restore_state(sm->pdev);
 	pci_set_master(sm->pdev);
 	s5xxx_open_bridge_window(sm);
-	zumapro_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
+	zuma_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
 	s5xxx_link_diag(sm, "after-dump-reset");
 
 	ret = s5xxx_boot_bootloader(sm);
@@ -4178,13 +4178,13 @@ static int s5xxx_dump_boot(struct s5xxx_modem *sm)
 	dev_info(sm->dev,
 		 "dump boot: PBL up (CP2AP_WAKEUP=%d); bouncing the link for the minidump agent\n",
 		 gpiod_get_value_cansleep(sm->cp2ap_wakeup));
-	ret = zumapro_pcie_modem_link_down(sm->rc_dev);
+	ret = zuma_pcie_modem_link_down(sm->rc_dev);
 	if (ret)
 		goto out;
 	ret = s5xxx_poll_cp_wakeup(sm);
 	if (ret)
 		goto out;
-	ret = zumapro_pcie_modem_link_up(sm->rc_dev);
+	ret = zuma_pcie_modem_link_up(sm->rc_dev);
 	if (ret) {
 		dev_err(sm->dev, "dump boot: link re-establishment failed: %d\n",
 			ret);
@@ -4193,7 +4193,7 @@ static int s5xxx_dump_boot(struct s5xxx_modem *sm)
 	pci_set_power_state(sm->pdev, PCI_D0);
 	pci_restore_state(sm->pdev);
 	pci_set_master(sm->pdev);
-	zumapro_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
+	zuma_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
 	s5xxx_open_bridge_window(sm);
 	s5xxx_verify_msi_target(sm);
 
@@ -4307,13 +4307,13 @@ static void s5xxx_boot_work(struct work_struct *work)
 	 */
 	if (pci_set_power_state(pdev, PCI_D3hot))
 		dev_warn(sm->dev, "could not D3hot the CP before the re-link\n");
-	ret = zumapro_pcie_modem_link_down(sm->rc_dev);
+	ret = zuma_pcie_modem_link_down(sm->rc_dev);
 	if (ret)
 		goto out_fw;
 	ret = s5xxx_poll_cp_wakeup(sm);
 	if (ret)
 		goto out_fw;
-	ret = zumapro_pcie_modem_link_up(sm->rc_dev);
+	ret = zuma_pcie_modem_link_up(sm->rc_dev);
 	if (ret) {
 		dev_err(sm->dev, "link re-establishment failed: %d\n", ret);
 		goto out_fw;
@@ -4331,7 +4331,7 @@ static void s5xxx_boot_work(struct work_struct *work)
 	 * delivered to the wrong address and the handshake never completes.  Then
 	 * re-open the bridge window and re-arm the endpoint-side MSI target.
 	 */
-	zumapro_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
+	zuma_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
 	s5xxx_open_bridge_window(sm);
 	s5xxx_verify_msi_target(sm);
 
@@ -4602,7 +4602,7 @@ static int s5xxx_probe(struct platform_device *pdev)
 	}
 
 	/*
-	 * The zumapro root port carries the same 144d:a5a5 ID as the modem
+	 * The zuma root port carries the same 144d:a5a5 ID as the modem
 	 * endpoint, and it registers first -- a bare first-match lookup
 	 * returns the root port.  Match the endpoint by port type.
 	 */
@@ -4629,7 +4629,7 @@ static int s5xxx_probe(struct platform_device *pdev)
 	 * boot ROM, not a live endpoint).  The power cycle includes the relink,
 	 * so there is no separate warm reset here.
 	 */
-	ret = zumapro_pcie_modem_power_cycle(sm->rc_dev);
+	ret = zuma_pcie_modem_power_cycle(sm->rc_dev);
 	if (ret)
 		dev_warn(dev, "CP power cycle: no link (%d); continuing\n", ret);
 
@@ -4645,7 +4645,7 @@ static int s5xxx_probe(struct platform_device *pdev)
 			       PCIE_LINK_STATE_L1 | PCIE_LINK_STATE_CLKPM);
 
 	/* Before MSI allocation: the EP capability must carry the carveout. */
-	ret = zumapro_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
+	ret = zuma_pcie_set_msi_target(sm->rc_dev, sm->msi_phys);
 	if (ret)
 		goto err_pci;
 
@@ -4703,7 +4703,7 @@ static int s5xxx_probe(struct platform_device *pdev)
 	 * whole download but its INIT_START MSI is unrepresentable and the
 	 * handshake never completes.
 	 */
-	ret = zumapro_pcie_reserve_msi_base(sm->rc_dev, S5XXX_MSI_VECTORS);
+	ret = zuma_pcie_reserve_msi_base(sm->rc_dev, S5XXX_MSI_VECTORS);
 	if (ret) {
 		dev_err(dev, "reserving MSI base failed: %d\n", ret);
 		goto err_disable;
@@ -4934,7 +4934,7 @@ static int s5xxx_suspend_noirq(struct device *dev)
 	}
 
 	s5xxx_publish_kernel_time(sm);
-	return zumapro_pcie_modem_set_ap_active(sm->rc_dev, false);
+	return zuma_pcie_modem_set_ap_active(sm->rc_dev, false);
 }
 
 static int s5xxx_resume_noirq(struct device *dev)
@@ -4945,7 +4945,7 @@ static int s5xxx_resume_noirq(struct device *dev)
 	int ret;
 
 	s5xxx_publish_kernel_time(sm);
-	ret = zumapro_pcie_modem_set_ap_active(sm->rc_dev, true);
+	ret = zuma_pcie_modem_set_ap_active(sm->rc_dev, true);
 
 	/*
 	 * The work runs only once pm_wq thaws, i.e. after every device resume

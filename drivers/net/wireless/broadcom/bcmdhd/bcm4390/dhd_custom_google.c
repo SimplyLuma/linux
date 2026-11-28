@@ -1607,7 +1607,7 @@ void dhd_plat_l1ss_ctrl(bool ctrl)
 	 * mainline (CONFIG_PCI_EXYNOS): the downstream path is CONFIG_SOC_GOOGLE-
 	 * only, which left this a no-op -- so the faithful L1SS enable
 	 * (_pcie_rc_l1ss_ctrl -> dhd_pcie_l1ss_ctrl -> google_pcie_wifi_l1ss ->
-	 * zumapro_pcie_wifi_l1ss_enable) was compiled in but NEVER called, and
+	 * zuma_pcie_wifi_l1ss_enable) was compiled in but NEVER called, and
 	 * support_l1ss did nothing.  Fire it on mainline too.  PCIE_L1SS_CTRL_WIFI
 	 * is a discarded macro arg on the mainline _pcie_rc_l1ss_ctrl (line ~305),
 	 * so it need not be defined here.
@@ -1828,7 +1828,7 @@ dhd_pcie_l1ss_ctrl(int enable, int ch_num)
 	int en = (support_l1ss && enable) ? 1 : 0;
 
 	/* NOTE(mainline): drive the FULL downstream Wi-Fi L1SS+LTR+L1.2 sequence in
-	 * pci-exynos (google_pcie_wifi_l1ss -> zumapro_pcie_wifi_l1ss_enable), a
+	 * pci-exynos (google_pcie_wifi_l1ss -> zuma_pcie_wifi_l1ss_enable), a
 	 * faithful port of exynos_pcie_rc_set_l1ss()'s EP_BCM_WIFI branch. The plain
 	 * pci_enable_link_state() used here before was a no-op: pci-exynos trains
 	 * the link with ASPM-L1 cleared, so the PCI core never enabled L1. The
@@ -1907,7 +1907,7 @@ dhd_pcie_poweron(int ch_num)
 static int
 dhd_pcie_l1_exit(int ch_num)
 {
-	/* Real transient SW L1-exit (pci-exynos zumapro_pcie_wifi_l1_exit).
+	/* Real transient SW L1-exit (pci-exynos zuma_pcie_wifi_l1_exit).
 	 * This previously faked "L1 exit" as dhd_pcie_l1ss_ctrl(0, ...) -- a
 	 * full L1SS TEARDOWN via config-space writes: wrong semantic (it
 	 * permanently disarms L1.2 instead of transiently waking the link) and

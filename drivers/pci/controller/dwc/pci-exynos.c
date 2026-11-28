@@ -27,7 +27,7 @@
 #include <linux/soc/samsung/exynos-cp-power.h>
 #include <linux/module.h>
 
-#include <linux/pcie-zumapro.h>
+#include <linux/pcie-zuma.h>
 
 #include "pcie-designware.h"
 
@@ -609,7 +609,7 @@ static int exynos_zuma_pcie_start_link(struct dw_pcie *pci)
 	 * Wi-Fi armed a directed speed change to Gen3 above, so the link
 	 * upshifts during initial training. Wait for L0, let the speed change
 	 * settle, and report where it landed. (The modem channel defers its
-	 * upshift to zumapro_pcie_modem_gen3(), gated on the CP bootloader.)
+	 * upshift to zuma_pcie_modem_gen3(), gated on the CP bootloader.)
 	 */
 	if (!ep->cp_power) {
 		for (i = 0; i < 100; i++) {
@@ -884,11 +884,11 @@ static const struct of_device_id exynos_pcie_of_match[] = {
 
 /*
  * Bring-up hooks for the Exynos Modem 5300 boot driver (see
- * <linux/pcie-zumapro.h>). The modem's mask ROM needs its MSI target moved
+ * <linux/pcie-zuma.h>). The modem's mask ROM needs its MSI target moved
  * into the CP's carveout and a mid-boot link bounce; both are RC-internal
  * operations the WWAN driver reaches through the RC's DT phandle.
  */
-static struct exynos_pcie *zumapro_pcie_from_dev(struct device *rc_dev)
+static struct exynos_pcie *zuma_pcie_from_dev(struct device *rc_dev)
 {
 	if (!rc_dev->driver ||
 	    rc_dev->driver->of_match_table != exynos_pcie_of_match)
@@ -897,9 +897,9 @@ static struct exynos_pcie *zumapro_pcie_from_dev(struct device *rc_dev)
 	return dev_get_drvdata(rc_dev);
 }
 
-int zumapro_pcie_set_msi_target(struct device *rc_dev, phys_addr_t target)
+int zuma_pcie_set_msi_target(struct device *rc_dev, phys_addr_t target)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep)
 		return -ENODEV;
@@ -911,7 +911,7 @@ int zumapro_pcie_set_msi_target(struct device *rc_dev, phys_addr_t target)
 	dev_dbg(rc_dev, "MSI target moved to %pap\n", &target);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_set_msi_target);
+EXPORT_SYMBOL_GPL(zuma_pcie_set_msi_target);
 
 /*
  * Reserve the first @count MSI vectors on this root complex so the next
@@ -924,9 +924,9 @@ EXPORT_SYMBOL_GPL(zumapro_pcie_set_msi_target);
  * MME=3 and aborts the PBL download at boot_stage 0x1ff).  Must run before the
  * endpoint's MSI vectors are allocated.
  */
-int zumapro_pcie_reserve_msi_base(struct device *rc_dev, unsigned int count)
+int zuma_pcie_reserve_msi_base(struct device *rc_dev, unsigned int count)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep)
 		return -ENODEV;
@@ -939,7 +939,7 @@ int zumapro_pcie_reserve_msi_base(struct device *rc_dev, unsigned int count)
 		 count - 1, count);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_reserve_msi_base);
+EXPORT_SYMBOL_GPL(zuma_pcie_reserve_msi_base);
 
 /*
  * Controller soft-reset pulse used per runtime-relink attempt (downstream
@@ -1013,9 +1013,9 @@ static int exynos_zuma_modem_wait_link(struct exynos_pcie *ep)
 				  PCIE_LINK_WAIT_STEP_US, PCIE_LINK_WAIT_US);
 }
 
-int zumapro_pcie_modem_link_down(struct device *rc_dev)
+int zuma_pcie_modem_link_down(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	void __iomem *elbi;
 	u32 val, mode;
 	int ret;
@@ -1139,7 +1139,7 @@ int zumapro_pcie_modem_link_down(struct device *rc_dev)
 	usleep_range(1000, 2000);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_link_down);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_link_down);
 
 /*
  * The CP mask ROM links CH0 at Gen1; its second-stage bootloader runs the link
@@ -1194,9 +1194,9 @@ static void exynos_zuma_pcie_gen3(struct dw_pcie *pci)
  * inbound path is already 1:1 passthrough (the HSI1 PCIe SysMMU is unmanaged =
  * bypass), so the CP can DMA the IPC ring and raise INIT_START in place.
  */
-int zumapro_pcie_modem_gen3(struct device *rc_dev)
+int zuma_pcie_modem_gen3(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep)
 		return -ENODEV;
@@ -1204,11 +1204,11 @@ int zumapro_pcie_modem_gen3(struct device *rc_dev)
 	exynos_zuma_pcie_gen3(&ep->pci);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_gen3);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_gen3);
 
-int zumapro_pcie_modem_link_up(struct device *rc_dev)
+int zuma_pcie_modem_link_up(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	struct dw_pcie *pci;
 	int ret = -ETIMEDOUT, try;
 
@@ -1387,7 +1387,7 @@ int zumapro_pcie_modem_link_up(struct device *rc_dev)
 	exynos_pcie_writel(pci->elbi_base, 0, PCIE_ZUMA_APP_XFER_PENDING);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_link_up);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_link_up);
 
 /*
  * L1SS substate mask applied to BOTH the RC 0x19c and EP 0x248 enable fields
@@ -1424,7 +1424,7 @@ MODULE_PARM_DESC(wifi_l1ss_mask,
 		 "BCM4390 L1SS substate enable mask (bit0 PM-L1.2, bit1 PM-L1.1, bit2 ASPM-L1.2, bit3 ASPM-L1.1)");
 
 /* Sample the LTSSM a few times to tell a stuck state from a cycling one. */
-static void zumapro_pcie_ltssm_samples(struct exynos_pcie *ep, const char *tag)
+static void zuma_pcie_ltssm_samples(struct exynos_pcie *ep, const char *tag)
 {
 	void __iomem *elbi = ep->pci.elbi_base;
 	u32 s[5];
@@ -1463,9 +1463,9 @@ static void zumapro_pcie_ltssm_samples(struct exynos_pcie *ep, const char *tag)
  * These operate on the Wi-Fi RC instance selected by rc_dev; ELBI stays
  * reachable regardless of link state.
  */
-int zumapro_pcie_wifi_link_up(struct device *rc_dev)
+int zuma_pcie_wifi_link_up(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	struct dw_pcie *pci;
 	int ret = -ETIMEDOUT, try;
 	u32 val;
@@ -1587,11 +1587,11 @@ int zumapro_pcie_wifi_link_up(struct device *rc_dev)
 	exynos_pcie_writel(pci->elbi_base, 0, PCIE_ZUMA_APP_XFER_PENDING);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_link_up);
+EXPORT_SYMBOL_GPL(zuma_pcie_wifi_link_up);
 
-int zumapro_pcie_wifi_link_down(struct device *rc_dev)
+int zuma_pcie_wifi_link_down(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	void __iomem *elbi;
 	unsigned long flags;
 	u32 val, mode;
@@ -1651,7 +1651,7 @@ int zumapro_pcie_wifi_link_down(struct device *rc_dev)
 			dev_info(ep->pci.dev,
 				 "wifi link_down: did NOT reach L2_IDLE (ltssm %#x)\n",
 				 val & LTSSM_STATE_MASK);
-			zumapro_pcie_ltssm_samples(ep, "wifi link_down");
+			zuma_pcie_ltssm_samples(ep, "wifi link_down");
 		} else {
 			dev_info(ep->pci.dev, "wifi link_down: reached L2_IDLE\n");
 		}
@@ -1688,17 +1688,17 @@ int zumapro_pcie_wifi_link_down(struct device *rc_dev)
 	usleep_range(1000, 2000);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_link_down);
+EXPORT_SYMBOL_GPL(zuma_pcie_wifi_link_down);
 
-int zumapro_pcie_wifi_link_status(struct device *rc_dev)
+int zuma_pcie_wifi_link_status(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep)
 		return 0;
 	return exynos_zuma_pcie_link_up(&ep->pci) ? 1 : 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_link_status);
+EXPORT_SYMBOL_GPL(zuma_pcie_wifi_link_status);
 
 /*
  * Wi-Fi (BCM4390) PCIe L1SS + LTR + L1.2 enable -- a faithful port of the
@@ -1750,16 +1750,16 @@ EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_link_status);
 #define MAX_NO_SNOOP_LAT_SCALE_MS	(0x4 << 26)
 #define MAX_SNOOP_LAT_SCALE_MS		(0x4 << 10)
 
-static struct pci_bus *zumapro_pcie_wifi_ep_bus(struct exynos_pcie *ep)
+static struct pci_bus *zuma_pcie_wifi_ep_bus(struct exynos_pcie *ep)
 {
 	int domain = pci_domain_nr(ep->pci.pp.bridge->bus);
 
 	return pci_find_bus(domain, 1);		/* EP at domain:01:00.0 */
 }
 
-int zumapro_pcie_wifi_l1ss_enable(struct device *rc_dev)
+int zuma_pcie_wifi_l1ss_enable(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	unsigned int devfn = PCI_DEVFN(0, 0);
 	struct pci_bus *ep_bus;
 	unsigned long flags;
@@ -1770,7 +1770,7 @@ int zumapro_pcie_wifi_l1ss_enable(struct device *rc_dev)
 	if (!ep)
 		return -ENODEV;
 	pci = &ep->pci;
-	ep_bus = zumapro_pcie_wifi_ep_bus(ep);
+	ep_bus = zuma_pcie_wifi_ep_bus(ep);
 	if (!ep_bus)
 		return -ENODEV;
 	exp = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
@@ -1852,11 +1852,11 @@ int zumapro_pcie_wifi_l1ss_enable(struct device *rc_dev)
 		 wifi_l1ss_mask & 0xf);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_l1ss_enable);
+EXPORT_SYMBOL_GPL(zuma_pcie_wifi_l1ss_enable);
 
-int zumapro_pcie_wifi_l1ss_disable(struct device *rc_dev)
+int zuma_pcie_wifi_l1ss_disable(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	unsigned int devfn = PCI_DEVFN(0, 0);
 	struct pci_bus *ep_bus;
 	unsigned long flags;
@@ -1867,7 +1867,7 @@ int zumapro_pcie_wifi_l1ss_disable(struct device *rc_dev)
 	if (!ep)
 		return -ENODEV;
 	pci = &ep->pci;
-	ep_bus = zumapro_pcie_wifi_ep_bus(ep);
+	ep_bus = zuma_pcie_wifi_ep_bus(ep);
 	if (!ep_bus)
 		return -ENODEV;
 	exp = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
@@ -1897,7 +1897,7 @@ int zumapro_pcie_wifi_l1ss_disable(struct device *rc_dev)
 	spin_unlock_irqrestore(&ep->wifi_l1ss_lock, flags);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_l1ss_disable);
+EXPORT_SYMBOL_GPL(zuma_pcie_wifi_l1ss_disable);
 
 /*
  * Transient SW L1-exit -- faithful port of the zuma downstream
@@ -1907,7 +1907,7 @@ EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_l1ss_disable);
  * (the APB side stays clocked; no config/DBI TLPs are generated).  Skipped
  * when L1SS is not armed: the link then never leaves L0 and the dance would
  * only perturb LTSSM (poking APP_REQ_EXIT_L1 mid-Detect parks the link -- see
- * zumapro_pcie_wifi_link_up()).  Parity note: downstream komodo EXPORTS this
+ * zuma_pcie_wifi_link_up()).  Parity note: downstream komodo EXPORTS this
  * but never calls it (no DHD_PCIE_L1_EXIT_DURING_IO, no dhd_plat_l1_exit
  * callers); it is wired to dhd as a recovery/diagnostic hook, and its -EPIPE
  * path logs the stuck LTSSM state -- the exact datum needed if an armed-0xf
@@ -1915,9 +1915,9 @@ EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_l1ss_disable);
  */
 #define MAX_L1_EXIT_TIMEOUT	300	/* x10us = 3ms, downstream value */
 
-int zumapro_pcie_wifi_l1_exit(struct device *rc_dev)
+int zuma_pcie_wifi_l1_exit(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	void __iomem *elbi;
 	unsigned long flags;
 	u32 val, count = 0;
@@ -1948,7 +1948,7 @@ int zumapro_pcie_wifi_l1_exit(struct device *rc_dev)
 		if (count >= MAX_L1_EXIT_TIMEOUT) {
 			dev_err(ep->pci.dev,
 				"l1_exit: no L0 within 3ms (ltssm %#x)\n", val);
-			zumapro_pcie_ltssm_samples(ep, "l1_exit");
+			zuma_pcie_ltssm_samples(ep, "l1_exit");
 			ret = -EPIPE;
 		}
 
@@ -1963,20 +1963,20 @@ int zumapro_pcie_wifi_l1_exit(struct device *rc_dev)
 
 	return ret;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_wifi_l1_exit);
+EXPORT_SYMBOL_GPL(zuma_pcie_wifi_l1_exit);
 
 /*
  * Nudge AP2CP_WAKEUP so a parked CP raises CP2AP_WAKEUP and the modem driver's
  * wakeup IRQ can relink (downstream s5100_try_gpio_cp_wakeup(), the AP-initiated
  * half of pcie_send_ap2cp_irq()).  Only the GPIO edge is driven here -- the
- * actual relink runs from zumapro_pcie_modem_link_up() once the CP answers --
+ * actual relink runs from zuma_pcie_modem_link_up() once the CP answers --
  * so this is a cheap, non-blocking poke the modem send path can issue while the
  * link is parked.  Uses the non-sleeping accessor: the send path reaches this
  * from the MSI hard-IRQ handler and cp_wakeup is a memory-mapped SoC GPIO.
  */
-int zumapro_pcie_modem_wake(struct device *rc_dev)
+int zuma_pcie_modem_wake(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep)
 		return -ENODEV;
@@ -1985,7 +1985,7 @@ int zumapro_pcie_modem_wake(struct device *rc_dev)
 		 gpiod_get_value(ep->cp_wakeup));
 	return 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_wake);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_wake);
 
 /*
  * Warm-reset the CP back into its boot ROM and wait for its endpoint to
@@ -2007,9 +2007,9 @@ EXPORT_SYMBOL_GPL(zumapro_pcie_modem_wake);
  * the boot ROM.  Returns the PCI_EXP_LNKSTA_CLS speed (1 = Gen1 boot ROM,
  * 3 = Gen3 running MAIN) or -ENOLINK when the link is parked or down.
  */
-int zumapro_pcie_modem_link_speed(struct device *rc_dev)
+int zuma_pcie_modem_link_speed(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 	u32 ltssm;
 	u8 exp;
 
@@ -2025,7 +2025,7 @@ int zumapro_pcie_modem_link_speed(struct device *rc_dev)
 	return dw_pcie_readw_dbi(&ep->pci, exp + PCI_EXP_LNKSTA) &
 	       PCI_EXP_LNKSTA_CLS;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_link_speed);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_link_speed);
 
 /*
  * FULL CP cold power cycle -- a faithful port of the downstream power_on_cp()'s
@@ -2044,9 +2044,9 @@ EXPORT_SYMBOL_GPL(zumapro_pcie_modem_link_speed);
  * Delays and ordering are byte-for-byte the vendor's (mif_gpio_set_value's
  * post-set msleep).
  */
-int zumapro_pcie_modem_power_cycle(struct device *rc_dev)
+int zuma_pcie_modem_power_cycle(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep || !ep->cp_power)
 		return -ENODEV;
@@ -2058,7 +2058,7 @@ int zumapro_pcie_modem_power_cycle(struct device *rc_dev)
 	 * full re-init retrain.  Skip if the previous instance already parked it.
 	 */
 	if (!ep->cp_phy_off)
-		zumapro_pcie_modem_link_down(rc_dev);
+		zuma_pcie_modem_link_down(rc_dev);
 
 	/*
 	 * Pulse AP2CP_WAKEUP (the RC-owned link signal) then delegate the rail
@@ -2070,9 +2070,9 @@ int zumapro_pcie_modem_power_cycle(struct device *rc_dev)
 	gpiod_set_value_cansleep(ep->cp_wakeup, 0);
 	exynos_cp_power_cold_cycle(ep->cp_power);
 
-	return zumapro_pcie_modem_link_up(rc_dev);
+	return zuma_pcie_modem_link_up(rc_dev);
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_power_cycle);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_power_cycle);
 
 /*
  * Carry the AP's sleep state to the CP.  The line itself belongs to the CP
@@ -2086,30 +2086,30 @@ EXPORT_SYMBOL_GPL(zumapro_pcie_modem_power_cycle);
  * parks a link that the runtime worker had deferred parking, and suppresses the
  * link-down notification for that deliberate teardown.
  */
-int zumapro_pcie_modem_link_active(struct device *rc_dev)
+int zuma_pcie_modem_link_active(struct device *rc_dev)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep)
 		return 0;
 	return exynos_zuma_pcie_link_up(&ep->pci) ? 1 : 0;
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_link_active);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_link_active);
 
-int zumapro_pcie_modem_set_ap_active(struct device *rc_dev, bool active)
+int zuma_pcie_modem_set_ap_active(struct device *rc_dev, bool active)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep || !ep->cp_power)
 		return -ENODEV;
 
 	return exynos_cp_power_set_ap_active(ep->cp_power, active);
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_set_ap_active);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_set_ap_active);
 
-static int zumapro_pcie_modem_reset_mode(struct device *rc_dev, bool dump)
+static int zuma_pcie_modem_reset_mode(struct device *rc_dev, bool dump)
 {
-	struct exynos_pcie *ep = zumapro_pcie_from_dev(rc_dev);
+	struct exynos_pcie *ep = zuma_pcie_from_dev(rc_dev);
 
 	if (!ep || !ep->cp_power)
 		return -ENODEV;
@@ -2132,25 +2132,25 @@ static int zumapro_pcie_modem_reset_mode(struct device *rc_dev, bool dump)
 		dev_warn(ep->pci.dev,
 			 "post-reset light retrain failed; full relink\n");
 	}
-	return zumapro_pcie_modem_link_up(rc_dev);
+	return zuma_pcie_modem_link_up(rc_dev);
 }
 
-int zumapro_pcie_modem_reset(struct device *rc_dev)
+int zuma_pcie_modem_reset(struct device *rc_dev)
 {
-	return zumapro_pcie_modem_reset_mode(rc_dev, false);
+	return zuma_pcie_modem_reset_mode(rc_dev, false);
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_reset);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_reset);
 
 /*
  * Same warm reset, but with AP2CP_DUMP_NOTI latched so the ROM boots its
  * minidump agent: the caller then re-runs the PBL download and reads the
  * decoded crash record out of srinfo.
  */
-int zumapro_pcie_modem_dump_reset(struct device *rc_dev)
+int zuma_pcie_modem_dump_reset(struct device *rc_dev)
 {
-	return zumapro_pcie_modem_reset_mode(rc_dev, true);
+	return zuma_pcie_modem_reset_mode(rc_dev, true);
 }
-EXPORT_SYMBOL_GPL(zumapro_pcie_modem_dump_reset);
+EXPORT_SYMBOL_GPL(zuma_pcie_modem_dump_reset);
 
 static struct platform_driver exynos_pcie_driver = {
 	.probe		= exynos_pcie_probe,

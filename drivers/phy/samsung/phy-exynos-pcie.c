@@ -13,7 +13,7 @@
 #include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of_platform.h>
-#include <linux/pcie-zumapro.h>
+#include <linux/pcie-zuma.h>
 #include <linux/platform_device.h>
 #include <linux/phy/phy.h>
 #include <linux/regmap.h>
@@ -471,7 +471,7 @@ static int zuma_pcie_phy_power_off(struct phy *phy)
 
 /*
  * Keep the external PLL / CP reference clock alive across a runtime link bounce
- * (downstream/steffan-modem zumapro_pcie_phy_keep_refclk).  The discrete modem
+ * (downstream/steffan-modem zuma_pcie_phy_keep_refclk).  The discrete modem
  * CP runs off this PHY's refclk; isolating the PHY in power_off would drop it
  * and the CP's PHY would die, so the retrain parks in Polling.  The RC sets this
  * before modem_link_down and clears it once modem_link_up succeeds or gives up.
@@ -487,7 +487,7 @@ EXPORT_SYMBOL_GPL(exynos_pcie_phy_keep_refclk);
 /*
  * Switch the SoC PHY sub-block clock onto the OSC ("safe") during a link
  * teardown/retrain or back to the external-PLL path (downstream
- * zumapro_pcie_phy_safe_clk): with the link down the CP may stop driving
+ * zuma_pcie_phy_safe_clk): with the link down the CP may stop driving
  * CLKREQ#, and an ELBI access on the gated PLL clock stalls the interconnect.
  * The RC modem-relink path calls this around each PHY power cycle.
  */
