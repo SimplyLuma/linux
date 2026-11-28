@@ -133,8 +133,6 @@ struct hwmgr_state_rsp {
  * acknowledges at +0x40.  This must be asserted before the GSA starts the core,
  * or the core has no power and the start silently fails.
  */
-#define AOC_REQ_PHYS			0x154b0000
-#define AOC_REQ_SIZE			0x1000
 #define AOC_REQ_ACK_OFFSET		0x40
 
 /*
@@ -142,25 +140,11 @@ struct hwmgr_state_rsp {
  * IDs the AOC's DMA carries; the vendor sets every stream to "bypass" so the
  * transactions are accepted downstream.  Registers NS_READ_PID/NS_WRITE_PID.
  */
-#define AOC_SSMT_PHYS			0x19060000
-#define AOC_SSMT_SIZE			0x5000
 #define SSMT_BYPASS_VALUE		0x80000000
 #define SSMT_NS_READ_PID(n)		(0x4000 + 4 * (n))
 #define SSMT_NS_WRITE_PID(n)		(0x4200 + 4 * (n))
 
-/*
- * The AOC's SysMMU non-secure VM0 context, for reading back fault state after a
- * start attempt (base 0x19090000; see exynos-iommu v9 register map).
- */
-#define AOC_SYSMMU_PHYS			0x19090000
-#define AOC_SYSMMU_SIZE			0x10000
-#define REG_V9_CTRL_VM			0x8000
-#define REG_V9_FLPT_BASE_VM		0x8404
-#define REG_V9_FAULT_VA_VM		0x8070
-#define REG_V9_FAULT_INFO0_VM		0x8074
-
-/* SoC chip-id (OTP) block, zuma layout (product_ver 1). */
-#define AOC_CHIPID_PHYS			0x10000000
+/* SoC chip-id registers in the OTP block (google,otp), zuma layout. */
 #define CHIPID_PRODUCT_ID_MASK		0xfffff000
 #define CHIPID_TYPE_MASK		0x000000ff
 #define CHIPID_MAIN_REV_MASK		0x0000000f
@@ -230,9 +214,18 @@ struct aoc_data {
 /* Read the SoC chip-id the (chip-specific) AOC firmware validates at boot. */
 static void aoc_read_chipid(struct aoc_data *aoc)
 {
-	void __iomem *cid = ioremap(AOC_CHIPID_PHYS, SZ_256);
+	struct device_node *np;
+	void __iomem *cid;
 	u32 raw;
 
+	np = of_parse_phandle(aoc->dev->of_node, "google,otp", 0);
+	if (!np) {
+		dev_warn(aoc->dev, "no google,otp phandle, chip id unknown\n");
+		return;
+	}
+	/* The OTP driver owns the block; read without requesting it. */
+	cid = of_iomap(np, 0);
+	of_node_put(np);
 	if (!cid)
 		return;
 	raw = readl(cid);
@@ -251,9 +244,10 @@ static void aoc_configure_ssmt(struct aoc_data *aoc)
 	void __iomem *ssmt;
 	int sid;
 
-	ssmt = devm_ioremap(aoc->dev, AOC_SSMT_PHYS, AOC_SSMT_SIZE);
-	if (!ssmt) {
-		dev_warn(aoc->dev, "cannot map ssmt_aoc\n");
+	ssmt = devm_platform_ioremap_resource_byname(to_platform_device(aoc->dev),
+						     "ssmt");
+	if (IS_ERR(ssmt)) {
+		dev_warn(aoc->dev, "cannot map ssmt: %pe\n", ssmt);
 		return;
 	}
 	for (sid = 0; sid <= 32; sid++) {
@@ -271,9 +265,10 @@ static int aoc_request_on(struct aoc_data *aoc)
 	unsigned int i;
 	u32 ack = 0;
 
-	req = devm_ioremap(aoc->dev, AOC_REQ_PHYS, AOC_REQ_SIZE);
-	if (!req)
-		return -ENOMEM;
+	req = devm_platform_ioremap_resource_byname(to_platform_device(aoc->dev),
+						    "req");
+	if (IS_ERR(req))
+		return PTR_ERR(req);
 
 	writel(1, req);
 	for (i = 0; i < 20; i++) {	/* up to ~2s, like the vendor */
@@ -666,7 +661,6 @@ static bool aoc_check_alive(struct aoc_data *aoc)
 		 * left a crash signature even though it never published.
 		 */
 		const __le32 *w = cb;
-		void __iomem *mmu;
 
 		dev_info(aoc->dev,
 			 "AOC did not publish (magic %#x); cb dump: %#x %#x %#x %#x %#x %#x %#x %#x\n",
@@ -674,22 +668,6 @@ static bool aoc_check_alive(struct aoc_data *aoc)
 			 le32_to_cpu(w[2]), le32_to_cpu(w[3]), le32_to_cpu(w[4]),
 			 le32_to_cpu(w[5]), le32_to_cpu(w[6]), le32_to_cpu(w[7]));
 
-		/*
-		 * Read the SysMMU's VM0 state.  A non-zero fault VA means the AOC
-		 * executed and faulted (in the non-secure context) at that
-		 * address - proof the core ran.  CTRL/FLPT confirm translation
-		 * was still live for the attempt.
-		 */
-		mmu = ioremap(AOC_SYSMMU_PHYS, AOC_SYSMMU_SIZE);
-		if (mmu) {
-			dev_info(aoc->dev,
-				 "sysmmu VM0: ctrl %#x flpt %#x fault_va %#x fault_info %#x\n",
-				 readl(mmu + REG_V9_CTRL_VM),
-				 readl(mmu + REG_V9_FLPT_BASE_VM),
-				 readl(mmu + REG_V9_FAULT_VA_VM),
-				 readl(mmu + REG_V9_FAULT_INFO0_VM));
-			iounmap(mmu);
-		}
 		return false;
 	}
 
@@ -750,13 +728,12 @@ static bool aoc_check_alive(struct aoc_data *aoc)
  */
 #define AOC_MBOX_BLOCKS		3
 #define AOC_MBOX_CH_PER_BLOCK	16
-#define AOC_MBOX_SIZE		0x1000
 #define MB_INTGR0		0x0020	/* AP -> AOC: generate interrupt */
 #define MB_INTCR1		0x0044	/* AOC -> AP: clear interrupt */
 #define MB_INTMR1		0x0048	/* AOC -> AP: interrupt mask */
 #define MB_INTSR1		0x004c	/* AOC -> AP: interrupt status */
-static const phys_addr_t aoc_mbox_phys[AOC_MBOX_BLOCKS] = {
-	0x15200000, 0x15220000, 0x15240000,
+static const char * const aoc_mbox_names[AOC_MBOX_BLOCKS] = {
+	"a32_mbox", "f1_mbox", "p6_mbox",
 };
 
 /*
@@ -1226,10 +1203,10 @@ static int aoc_ipc_init(struct aoc_data *aoc, struct platform_device *pdev)
 	}
 
 	for (b = 0; b < AOC_MBOX_BLOCKS; b++) {
-		aoc->mbox[b] = devm_ioremap(aoc->dev, aoc_mbox_phys[b],
-					    AOC_MBOX_SIZE);
-		if (!aoc->mbox[b])
-			return -ENOMEM;
+		aoc->mbox[b] = devm_platform_ioremap_resource_byname(pdev,
+							aoc_mbox_names[b]);
+		if (IS_ERR(aoc->mbox[b]))
+			return PTR_ERR(aoc->mbox[b]);
 		writel(0xffff, aoc->mbox[b] + MB_INTCR1);	/* clear stale */
 		writel(0, aoc->mbox[b] + MB_INTMR1);		/* unmask all */
 

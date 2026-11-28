@@ -972,7 +972,7 @@
 			label = "HSI1";
 		};
 
-		efuse@10000000 {
+		otp: efuse@10000000 {
 			compatible = "google,zuma-otp";
 			reg = <0x10000000 0xf084>;
 			clocks = <&cmu_misc CLK_GOUT_MISC_OTP_CON_TOP_PCLK>;
@@ -2055,16 +2055,23 @@
 		 * driver programs sysmmu_aoc from the firmware's mapping table
 		 * before starting the core.
 		 */
-		aoc: aoc {
+		aoc: aoc@15200000 {
 			compatible = "google,zuma-aoc";
+			/*
+			 * The A32/F1/P6 mailbox blocks, the AOC power-on request
+			 * register and the AOC's stream security (SSMT) table.
+			 */
+			reg = <0x15200000 0x1000>,
+			      <0x15220000 0x1000>,
+			      <0x15240000 0x1000>,
+			      <0x154b0000 0x1000>,
+			      <0x19060000 0x5000>;
+			reg-names = "a32_mbox", "f1_mbox", "p6_mbox", "req", "ssmt";
 			memory-region = <&aoc_reserve>;
 			google,gsa = <&gsa>;
+			google,otp = <&otp>;
 			iommus = <&sysmmu_aoc>;
-			/*
-			 * The AOC2AP doorbell interrupts, one per mailbox block
-			 * (A32/F1/P6 at 0x1520/0x1522/0x1524_0000); the driver
-			 * maps the mailbox registers itself.
-			 */
+			/* The AOC2AP doorbell interrupt of each mailbox block. */
 			interrupts = <GIC_SPI 77 IRQ_TYPE_LEVEL_HIGH 0>,
 				     <GIC_SPI 78 IRQ_TYPE_LEVEL_HIGH 0>,
 				     <GIC_SPI 79 IRQ_TYPE_LEVEL_HIGH 0>;

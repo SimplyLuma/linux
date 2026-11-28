@@ -20,6 +20,22 @@ properties:
   compatible:
     const: google,zuma-aoc
 
+  reg:
+    items:
+      - description: A32 mailbox block
+      - description: F1 mailbox block
+      - description: P6 mailbox block
+      - description: AoC power-on request register
+      - description: AoC stream security management table (SSMT)
+
+  reg-names:
+    items:
+      - const: a32_mbox
+      - const: f1_mbox
+      - const: p6_mbox
+      - const: req
+      - const: ssmt
+
   memory-region:
     maxItems: 1
     description: Carve-out the AoC firmware runs from.
@@ -43,6 +59,11 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: The Google Security Anchor that authenticates and starts
       the AoC firmware.
+
+  google,otp:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The OTP block holding the chip id, which the AoC firmware
+      checks at boot.
 
   firmware-name:
     maxItems: 1
@@ -78,6 +99,8 @@ properties:
 
 required:
   - compatible
+  - reg
+  - reg-names
   - memory-region
   - interrupts
   - interrupt-names
@@ -89,10 +112,17 @@ examples:
   - |
     #include <dt-bindings/interrupt-controller/arm-gic.h>
 
-    aoc {
+    aoc@15200000 {
         compatible = "google,zuma-aoc";
+        reg = <0x15200000 0x1000>,
+              <0x15220000 0x1000>,
+              <0x15240000 0x1000>,
+              <0x154b0000 0x1000>,
+              <0x19060000 0x5000>;
+        reg-names = "a32_mbox", "f1_mbox", "p6_mbox", "req", "ssmt";
         memory-region = <&aoc_reserve>;
         google,gsa = <&gsa>;
+        google,otp = <&otp>;
         iommus = <&sysmmu_aoc>;
         interrupts = <GIC_SPI 77 IRQ_TYPE_LEVEL_HIGH 0>,
                      <GIC_SPI 78 IRQ_TYPE_LEVEL_HIGH 0>,
