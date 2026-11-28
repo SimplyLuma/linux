@@ -12,11 +12,13 @@ maintainers:
 description:
   PCIe host controller found on the Google Tensor SoCs (zuma/zumapro). It is
   based on the Synopsys DesignWare PCIe IP and thus inherits all the common
-  properties defined in snps,dw-pcie.yaml. The PHY input clock and the PHY
-  isolation are controlled through the PMU system controller.
+  properties defined in snps,dw-pcie.yaml, but feeds the PHY's APB and
+  reference clocks through the controller, so it takes more clocks than that
+  schema allows. The PHY input clock and the PHY isolation are controlled
+  through the PMU system controller.
 
 allOf:
-  - $ref: /schemas/pci/snps,dw-pcie.yaml#
+  - $ref: /schemas/pci/pci-host-bridge.yaml#
 
 properties:
   compatible:
@@ -39,10 +41,17 @@ properties:
 
   clocks:
     minItems: 1
-    maxItems: 16
+    maxItems: 8
 
   num-lanes:
-    const: 1
+    enum: [1, 2]
+
+  power-domains:
+    maxItems: 1
+
+  access-controllers:
+    maxItems: 1
+    description: The S2MPU that guards the controller's DMA.
 
   phys:
     maxItems: 1
@@ -74,6 +83,17 @@ properties:
     maxItems: 1
     description:
       Optional power-enable (WLAN_EN / REG_ON) GPIO for a Wi-Fi endpoint.
+
+  google,cp-power:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Power controller of a cellular modem (CP) endpoint. When present, it
+      sequences the modem's power and PERST#, and the controller does not
+      drive reset-gpios itself.
+
+  google,cp-wakeup-gpios:
+    maxItems: 1
+    description: AP2CP_WAKEUP line to a cellular modem endpoint.
 
 required:
   - compatible

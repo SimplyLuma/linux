@@ -47,7 +47,7 @@ properties:
       Offset of the PHY isolation control register within the PMU.
 
   num-lanes:
-    const: 1
+    enum: [1, 2]
 
 required:
   - compatible
