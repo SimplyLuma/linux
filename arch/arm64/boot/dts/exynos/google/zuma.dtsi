@@ -3568,7 +3568,7 @@
 				 * on, and the host left out of initiating U1
 				 * or U2.
 				 */
-				snps,lpm-nyet-threshold = <0>;
+				snps,lpm-nyet-threshold = /bits/ 8 <0>;
 				snps,usb2-gadget-lpm-disable;
 				snps,dis-u2-freeclk-exists-quirk;
 				snps,dis-u1-entry-quirk;
@@ -4339,7 +4339,7 @@
 			 */
 			pinctrl-names = "default";
 			pinctrl-0 = <&disp_te_pri_on>;
-			te-gpio = <&gpp0 3 0>;
+			te-gpios = <&gpp0 3 GPIO_ACTIVE_HIGH>;
 
 			/*
 			 * port@0 is the DECON input. The panel output (port@1)

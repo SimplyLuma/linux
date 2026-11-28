@@ -47,6 +47,12 @@ properties:
   power-domains:
     maxItems: 1
 
+  samsung,disp-sysreg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      DPU system register block, which holds the DCPHY reset control used for
+      a cold link bring-up.
+
   te-gpios:
     maxItems: 1
     description:
