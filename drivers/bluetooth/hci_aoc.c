@@ -26,6 +26,7 @@
 
 #include <linux/delay.h>
 #include <linux/completion.h>
+#include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/ktime.h>
 #include <linux/sizes.h>
