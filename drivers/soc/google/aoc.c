@@ -75,8 +75,8 @@ struct hwmgr_state_rsp {
 #define AOC_TZ_MSG_TIMEOUT_MS		10000
 #define AOC_TZ_BUF_TIMEOUT_MS		10000
 
-/* Default image; a board names its own with "firmware-name" (zuma: google/zuma/aoc.bin). */
-#define AOC_FIRMWARE_NAME	"google/zumapro/aoc.bin"
+/* Default image; a board may name its own with "firmware-name". */
+#define AOC_FIRMWARE_NAME	"google/zuma/aoc.bin"
 
 /* A signed AOC image begins with a fixed-size authentication header (the cert
  * the GSA verifies); the body that the certificate signs follows it.
@@ -159,7 +159,7 @@ struct hwmgr_state_rsp {
 #define REG_V9_FAULT_VA_VM		0x8070
 #define REG_V9_FAULT_INFO0_VM		0x8074
 
-/* SoC chip-id (OTP) block - zumapro uses the zuma layout (product_ver 1). */
+/* SoC chip-id (OTP) block, zuma layout (product_ver 1). */
 #define AOC_CHIPID_PHYS			0x10000000
 #define CHIPID_PRODUCT_ID_MASK		0xfffff000
 #define CHIPID_TYPE_MASK		0x000000ff
