@@ -10,9 +10,8 @@
  * android-gs-shusky and android-gs-caimito trees the CMU tables
  * (cal-if/zuma), the power-domain tables and all 775 shared interrupt numbers
  * are identical, and every MMIO unit address both trees describe sits at the
- * same address.  The peripheral nodes here were first written for zumapro,
- * and some drivers still match them by zumapro compatibles.  What is zuma's
- * own:
+ * same address.  The peripheral nodes here were first written for zumapro;
+ * they carry zuma compatibles now.  What is zuma's own:
  *
  *  - CPUs: 4x Cortex-A510 + 4x Cortex-A715 + 1x Cortex-X3 (nine cores,
  *    MPIDR 0x000..0x800) in one DSU cluster.
