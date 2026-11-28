@@ -159,7 +159,7 @@
 
 / {
 	model = "Google Pixel 8 Pro";
-	compatible = "google,husky", "google,zuma-husky", "google,zuma";
+	compatible = "google,zuma-husky", "google,zuma";
 	chassis-type = "handset";
 
 	aliases {

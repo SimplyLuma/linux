@@ -10,7 +10,7 @@ maintainers:
   - Krzysztof Kozlowski <krzk@kernel.org>
 
 description: |
-  The v3 Multi Core Timer found on Google Tensor (Zuma/Zumapro) SoCs provides a
+  The v3 Multi Core Timer found on Google Tensor (zuma) SoCs provides a
   64-bit free-running counter and a set of per-CPU comparators living in the
   always-on power block.  Unlike the older exynos4210-mct global/local timer
   layout it has no global comparator; each comparator raises its own per-CPU
@@ -56,7 +56,7 @@ additionalProperties: false
 
 examples:
   - |
-    #include <dt-bindings/clock/google,zumapro.h>
+    #include <dt-bindings/clock/google,zuma.h>
     #include <dt-bindings/interrupt-controller/arm-gic.h>
 
     timer@100d0000 {

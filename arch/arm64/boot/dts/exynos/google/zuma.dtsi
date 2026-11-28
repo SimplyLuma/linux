@@ -35,7 +35,7 @@
 #include <dt-bindings/thermal/thermal.h>
 
 / {
-	compatible = "google,zuma", "google,gs101";
+	compatible = "google,zuma";
 	#address-cells = <2>;
 	#size-cells = <1>;
 
