@@ -30,8 +30,8 @@ properties:
       sound-dai:
         minItems: 1
         maxItems: 2
-        description: The amplifier DAIs; an amplifier with
-          cirrus,right-channel-amp takes TDM slot 1, any other slot 0.
+        description: The amplifier DAIs, left first. The first takes TDM
+          slot 0 (left), the second slot 1 (right).
     required:
       - sound-dai
 

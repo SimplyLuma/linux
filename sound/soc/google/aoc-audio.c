@@ -1627,14 +1627,12 @@ static int aoc_tdm0_hw_params(struct snd_pcm_substream *substream,
 
 	for_each_rtd_codec_dais(rtd, i, codec_dai) {
 		/*
-		 * Slot 0 carries the left channel and slot 1 the right, so an
-		 * amplifier's slot follows from the side it drives rather than
-		 * from its place in the list.  The other slot goes to its second
-		 * receive channel, which is what its firmware wants for
-		 * cross-channel work.
+		 * Slot 0 carries the left channel and slot 1 the right, and the
+		 * speakers node lists the left amplifier first.  The other slot
+		 * goes to an amplifier's second receive channel, which is what
+		 * its firmware wants for cross-channel work.
 		 */
-		bool right = of_property_read_bool(codec_dai->dev->of_node,
-						   "cirrus,right-channel-amp");
+		bool right = i == 1;
 		unsigned int rx_slot[2] = { right, !right };
 
 		/*
