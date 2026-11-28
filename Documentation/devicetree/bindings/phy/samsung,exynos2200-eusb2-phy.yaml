@@ -12,14 +12,13 @@ maintainers:
 description:
   Samsung Exynos2200 eUSB2 phy, based on Synopsys eUSB2 IP block, supports
   LS/FS/HS usb connectivity. The same IP block is used on Google Tensor
-  zuma/zumapro SoCs, where the PHY drives an external eUSB2 to USB 2.0
+  zuma SoCs, where the PHY drives an external eUSB2 to USB 2.0
   repeater.
 
 properties:
   compatible:
     enum:
       - google,zuma-eusb2-phy
-      - google,zumapro-eusb2-phy
       - samsung,exynos2200-eusb2-phy
 
   reg:

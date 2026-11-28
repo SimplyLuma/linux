@@ -25,7 +25,6 @@
 #define FSEL_48_MHZ_VAL			(0x2)
 
 #define EXYNOS_USB_PHY_CFG_PLLCFG0	(0x8)
-#define EXYNOS_PHY_CFG_PLL_CPBIAS_CNTRL_MASK	GENMASK(6, 0)
 #define PHY_CFG_PLL_FB_DIV_19_8_MASK	GENMASK(19, 8)
 #define DIV_19_8_19_2_MHZ_VAL		(0x170)
 #define DIV_19_8_20_MHZ_VAL		(0x160)
@@ -159,12 +158,10 @@ struct snps_eusb2_phy_drvdata {
 	int (*phy_init)(struct phy *p);
 	const char * const *clk_names;
 	int num_clks;
-	/* Clear the PLL charge-pump bias control (eUSB rev 0x701, e.g. zumapro) */
-	bool cpbias_cntrl_zero;
 	/*
 	 * Use the full eUSB2 databook power-up timing instead of the short
 	 * sequence. Needed on integrations that drive an external
-	 * eUSB2<->USB2 repeater (e.g. zuma/zumapro): the PHY must finish
+	 * eUSB2<->USB2 repeater (e.g. zuma): the PHY must finish
 	 * analog power-up and hold the Port-Reset (ESE1) broadcast on the
 	 * eUSB lines long enough for the repeater to latch.
 	 */
@@ -267,7 +264,7 @@ static int exynos_eusb2_ref_clk_init(struct snps_eusb2_hsphy *phy)
 	}
 
 	/*
-	 * On some SoCs (e.g. zuma/zumapro) the cmu models the eUSB2 reference as
+	 * On some SoCs (e.g. zuma) the cmu models the eUSB2 reference as
 	 * a bare gate on a high-frequency PLL mux, so clk_get_rate() reports the
 	 * undivided input (e.g. 614.4 MHz) rather than the ~19.2 MHz the PHY pin
 	 * actually receives. Fall back to the DT-declared
@@ -369,16 +366,6 @@ static int exynos_snps_eusb2_hsphy_init(struct phy *p)
 	if (ret)
 		return ret;
 
-	/*
-	 * Some revisions (eUSB ver 0x701, e.g. zumapro) require the PLL
-	 * charge-pump bias control to be cleared instead of using the
-	 * hardware default.
-	 */
-	if (phy->data->cpbias_cntrl_zero)
-		snps_eusb2_hsphy_write_mask(phy->base, EXYNOS_USB_PHY_CFG_PLLCFG0,
-					    EXYNOS_PHY_CFG_PLL_CPBIAS_CNTRL_MASK,
-					    FIELD_PREP(EXYNOS_PHY_CFG_PLL_CPBIAS_CNTRL_MASK, 0x0));
-
 	/* default parameter: tx fsls-vref */
 	snps_eusb2_hsphy_write_mask(phy->base, EXYNOS_PHY_CFG_TX,
 				    EXYNOS_PHY_CFG_TX_FSLS_VREF_TUNE_MASK,
@@ -445,14 +432,6 @@ static const struct snps_eusb2_phy_drvdata google_zuma_snps_eusb2_phy = {
 	.phy_init		= exynos_snps_eusb2_hsphy_init,
 	.clk_names		= exynos_eusb2_hsphy_clock_names,
 	.num_clks		= ARRAY_SIZE(exynos_eusb2_hsphy_clock_names),
-	.databook_power_up_timing = true,
-};
-
-static const struct snps_eusb2_phy_drvdata google_zumapro_snps_eusb2_phy = {
-	.phy_init		= exynos_snps_eusb2_hsphy_init,
-	.clk_names		= exynos_eusb2_hsphy_clock_names,
-	.num_clks		= ARRAY_SIZE(exynos_eusb2_hsphy_clock_names),
-	.cpbias_cntrl_zero	= true,
 	.databook_power_up_timing = true,
 };
 
@@ -715,9 +694,6 @@ static const struct of_device_id snps_eusb2_hsphy_of_match_table[] = {
 	}, {
 		.compatible = "google,zuma-eusb2-phy",
 		.data = &google_zuma_snps_eusb2_phy,
-	}, {
-		.compatible = "google,zumapro-eusb2-phy",
-		.data = &google_zumapro_snps_eusb2_phy,
 	}, {
 		/* sentinel */
 	}
