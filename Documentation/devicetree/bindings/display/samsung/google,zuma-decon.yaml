@@ -58,6 +58,13 @@ properties:
   power-domains:
     maxItems: 1
 
+  samsung,dpp:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Display pre-processor (DPP) channel that feeds this DECON's window 0.
+      The driver keeps that channel running, as it carries the scanout the
+      bootloader set up.
+
   ports:
     $ref: /schemas/graph.yaml#/properties/ports
     properties:

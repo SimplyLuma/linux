@@ -1802,7 +1802,7 @@ static struct exynos_dpp_context *decon_find_dpp(struct device *dev)
 	struct device_node *np;
 	struct platform_device *pdev;
 
-	np = of_parse_phandle(dev->of_node, "dpps", 0);
+	np = of_parse_phandle(dev->of_node, "samsung,dpp", 0);
 	if (!np)
 		return NULL;
 
@@ -1947,11 +1947,10 @@ static int decon_probe(struct platform_device *pdev)
 
 	/*
 	 * Which DECON this is. Indexes every per-instance register array in the
-	 * cal back-ends, so two DECONs without distinct ids would scribble on
-	 * each other's blocks.
+	 * cal back-ends. Only DECON0, which drives the built-in panel, is
+	 * supported; a second instance needs its own match data.
 	 */
-	if (of_property_read_u32(dev->of_node, "decon,id", &ctx->idx))
-		ctx->idx = 0;
+	ctx->idx = 0;
 
 	drv_data = of_device_get_match_data(dev);
 	if (!drv_data)
