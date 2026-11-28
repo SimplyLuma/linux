@@ -485,7 +485,7 @@ static int gs101_wkup_irq_set_wake(struct irq_data *irqd, unsigned int on)
 	shift = bit - (wakeup_reg * BITS_PER_U32);
 
 	/*
-	 * Banks may be numbered past the last wakeup mask register: zumapro's
+	 * Banks may be numbered past the last wakeup mask register: zuma's
 	 * custom-alive gpn banks start at EINT 192, which lands at index six
 	 * of a three element array. Those EINTs have no mask bit, so there is
 	 * nothing to clear and nothing to restore. Do not fail the request -
@@ -689,8 +689,9 @@ static const struct exynos_irq_chip gs101_wkup_irq_chip __initconst = {
 };
 
 /*
- * Zumapro has the same three EINT_WAKEUP_MASK registers as gs101, but only the
- * first two are worth programming.
+ * Zuma (Tensor G3) has the same three EINT_WAKEUP_MASK registers as gs101, but
+ * only the first two are worth programming (found on Tensor G4, which shares
+ * the block).
  *
  * EL3 refuses the write to the third with -EINVAL - presumably a secure
  * register allowlist - so it keeps reading 0, meaning every EINT it covers
@@ -699,16 +700,16 @@ static const struct exynos_irq_chip gs101_wkup_irq_chip __initconst = {
  * that masking is absent on both kernels. Attempting it only costs a warning
  * on every suspend.
  *
- * Nothing is lost by dropping it, because no zumapro wakeup EINT resolves
+ * Nothing is lost by dropping it, because no zuma wakeup EINT resolves
  * into that word: the alive banks end at EINT 49 and far-alive gpa5 at EINT
  * 57. eint_wake_mask_values[2] therefore never leaves
  * EXYNOS_EINT_WAKEUP_MASK_DISABLED, which is why the refused write always
  * carried 0xffffffff. (The custom-alive gpn banks are numbered from EINT 192,
  * past the end of the mask array altogether.)
  */
-static const struct exynos_irq_chip zumapro_wkup_irq_chip __initconst = {
+static const struct exynos_irq_chip zuma_wkup_irq_chip __initconst = {
 	.chip = {
-		.name = "zumapro_wkup_irq_chip",
+		.name = "zuma_wkup_irq_chip",
 		.irq_unmask = exynos_irq_unmask,
 		.irq_mask = exynos_irq_mask,
 		.irq_ack = exynos_irq_ack,
@@ -727,8 +728,8 @@ static const struct exynos_irq_chip zumapro_wkup_irq_chip __initconst = {
 
 /* list of external wakeup controllers supported */
 static const struct of_device_id exynos_wkup_irq_ids[] = {
-	{ .compatible = "google,zumapro-wakeup-eint",
-			.data = &zumapro_wkup_irq_chip },
+	{ .compatible = "google,zuma-wakeup-eint",
+			.data = &zuma_wkup_irq_chip },
 	{ .compatible = "google,gs101-wakeup-eint",
 			.data = &gs101_wkup_irq_chip },
 	{ .compatible = "samsung,s5pv210-wakeup-eint",
