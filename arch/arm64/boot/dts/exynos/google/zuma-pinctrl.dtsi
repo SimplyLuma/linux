@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * zumapro SoC pin-mux and pin-config device tree source
+ * Google Tensor G3 (zuma) SoC pin-mux and pin-config device tree source
+ * (the pin banks are those of Tensor G4, zumapro)
  *
  * Copyright 2019-2023 Google LLC
  * Copyright 2023 Linaro Ltd - <peter.griffin@linaro.org>
  * Copyright 2026 Trijal Saha - <trijalsaha2012@gmail.com>
  */
 
-#include "zumapro-pinctrl.h"
+#include "gs101-pinctrl.h"
 
 &pinctrl_gpio_alive {
 	gpa0: gpa0-gpio-bank {
