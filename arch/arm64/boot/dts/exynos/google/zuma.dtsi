@@ -3439,9 +3439,9 @@
 			/*
 			 * Zuma's HSI0 has a USB32DRD + eUSB block whose gates differ from zumapro's,
 			 * and several zumapro HSI0 gate offsets are other gates on zuma; see
-			 * "google,zuma-g3-cmu-hsi0" in clk-zuma.c.
+			 * "google,zuma-cmu-hsi0" in clk-zuma.c.
 			 */
-			compatible = "google,zuma-g3-cmu-hsi0";
+			compatible = "google,zuma-cmu-hsi0";
 			reg = <0x11000000 0x10000>;
 			power-domains = <&pd_hsi0>;
 			#clock-cells = <1>;
@@ -3631,7 +3631,7 @@
 			 * entries downstream confirms identical (UFS, sysreg, GPIO, ...) and adds
 			 * the GEN3A_1 gates.
 			 */
-			compatible = "google,zuma-g3-cmu-hsi2";
+			compatible = "google,zuma-cmu-hsi2";
 			reg = <0x13000000 0x10000>;
 			#clock-cells = <1>;
 			clocks = <&ext_24_5m>,
@@ -3812,9 +3812,9 @@
 		cmu_apm: clock-controller@15400000 {
 			/*
 			 * Zuma's APM CMU places the APM_USI1 UART gates (serial_18, the Bluetooth
-			 * UART) differently from zumapro; see "google,zuma-g3-cmu-apm" in clk-zuma.c.
+			 * UART) differently from zumapro; see "google,zuma-cmu-apm" in clk-zuma.c.
 			 */
-			compatible = "google,zuma-g3-cmu-apm";
+			compatible = "google,zuma-cmu-apm";
 			reg = <0x15400000 0x10000>;
 			#clock-cells = <1>;
 

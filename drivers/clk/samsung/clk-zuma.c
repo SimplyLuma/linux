@@ -24,7 +24,6 @@
 #define CLKS_NR_DPU	(CLK_MOUT_DPU_DSIM_USER + 1)
 #define CLKS_NR_HSI0	(CLK_DOUT_HSI0_USB + 1)
 #define CLKS_NR_HSI1	(CLK_GOUT_HSI1_PCIE_GEN3_0_PIPE_PAL_APB_PCLK + 1)
-#define CLKS_NR_HSI2	(CLK_GOUT_HSI2_XIU_P_HSI2_ACLK + 1)
 #define CLKS_NR_ZUMA_G3_HSI2	(CLK_GOUT_HSI2_PCIE_IA_GEN3A_1_I_CLK + 1)
 #define CLKS_NR_MISC	(CLK_GOUT_MISC_XIU_D_MISC_ACLK + 1)
 #define CLKS_NR_PERIC0	(CLK_GOUT_PERIC0_SYSREG_PERIC0_PCLK + 1)
@@ -1173,7 +1172,7 @@ static const struct samsung_cmu_info top_cmu_info __initconst = {
 	.nr_clk_ids		= CLKS_NR_TOP,
 	/*
 	 * No save list: this CMU is not inside a power domain (see the pd
-	 * phandles in zumapro.dtsi), so nothing here loses state across sleep --
+	 * phandles in zuma.dtsi), so nothing here loses state across sleep --
 	 * a clock-gated register keeps its value. The vendor PMU-calibration
 	 * table for Zuma has no *_save[] for this CMU either, and every offset
 	 * we do read on a power-down has to exist: a hole in the CMU's decode
@@ -1191,8 +1190,6 @@ static void __init zuma_cmu_top_init(struct device_node *np)
 
 /* Register CMU_TOP early, as it's a dependency for other early domains */
 CLK_OF_DECLARE(zuma_cmu_top, "google,zuma-cmu-top",
-	       zuma_cmu_top_init);
-CLK_OF_DECLARE(zumapro_cmu_top, "google,zumapro-cmu-top",
 	       zuma_cmu_top_init);
 
 /* ---- CMU_APM ------------------------------------------------------------- */
@@ -1596,7 +1593,7 @@ static const struct samsung_cmu_info apm_cmu_info __initconst = {
 	.nr_clk_ids		= CLKS_NR_APM,
 	/*
 	 * No save list: this CMU is not inside a power domain (see the pd
-	 * phandles in zumapro.dtsi), so nothing here loses state across sleep --
+	 * phandles in zuma.dtsi), so nothing here loses state across sleep --
 	 * a clock-gated register keeps its value. The vendor PMU-calibration
 	 * table for Zuma has no *_save[] for this CMU either, and every offset
 	 * we do read on a power-down has to exist: a hole in the CMU's decode
@@ -2327,61 +2324,25 @@ static const struct samsung_cmu_info hsi0_cmu_info __initconst = {
 #define PLL_CON1_MUX_CLKCMU_HSI2_UFS_EMBD_USER												0x634
 #define HSI2_CMU_HSI2_CONTROLLER_OPTION													0x800
 #define CLKOUT_CON_BLK_HSI2_CMU_HSI2_CLKOUT0												0x0810
-#define CLK_CON_GAT_CLK_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_PCIE_SUB_CTRL_INST_0_PHY_REFCLK_IN					0x2008
-#define CLK_CON_GAT_CLK_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_PCIE_SUB_CTRL_INST_0_PHY_REFCLK_IN					0x200c
-#define CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4A_1_IPCLKPORT_ACLK								0x2018
-#define CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4A_1_IPCLKPORT_PCLK								0x201c
-#define CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4B_1_IPCLKPORT_ACLK								0x2020
-#define CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4B_1_IPCLKPORT_PCLK								0x2044
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_D_TZPC_HSI2_IPCLKPORT_PCLK									0x2058
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_GPC_HSI2_IPCLKPORT_PCLK										0x205c
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_GPIO_HSI2_IPCLKPORT_PCLK										0x2060
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_HSI2_CMU_HSI2_IPCLKPORT_PCLK									0x2064
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_LHM_AXI_P_HSI2_IPCLKPORT_I_CLK									0x202c
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_LHS_ACEL_D_HSI2_IPCLKPORT_I_CLK									0x2030
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_MMC_CARD_IPCLKPORT_I_ACLK										0x2070
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_MMC_CARD_IPCLKPORT_SDCLKIN									0x2074
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_G4X2_DWC_PCIE_CTL_INST_0_DBI_ACLK_UG				0x2050
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_G4X2_DWC_PCIE_CTL_INST_0_MSTR_ACLK_UG				0x2054
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_G4X2_DWC_PCIE_CTL_INST_0_SLV_ACLK_UG				0x2058
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_PCIE_SUB_CTRL_INST_0_I_DRIVER_APB_CLK				0x205c
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_G4X1_DWC_PCIE_CTL_INST_0_DBI_ACLK_UG				0x2060
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_G4X1_DWC_PCIE_CTL_INST_0_MSTR_ACLK_UG				0x2064
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_G4X1_DWC_PCIE_CTL_INST_0_SLV_ACLK_UG				0x2068
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_PCIE_SUB_CTRL_INST_0_I_DRIVER_APB_CLK				0x206c
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCS_PMA_INST_0_PHY_UDBG_I_APB_PCLK						0x2070
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCS_PMA_INST_0_PIPE_PAL_PCIE_INST_0_I_APB_PCLK				0x2074
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCS_PMA_INST_0_SF_PCIEPHY210X2_LN05LPE_QCH_TM_WRAPPER_INST_0_I_APB_PCLK	0x2078
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_IA_GEN4A_1_IPCLKPORT_I_CLK									0x207c
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_IA_GEN4B_1_IPCLKPORT_I_CLK									0x2080
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PPMU_HSI2_IPCLKPORT_ACLK										0x20ac
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_PPMU_HSI2_IPCLKPORT_PCLK										0x20b0
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_MMC_CARD_HSI2_IPCLKPORT_ACLK									0x20b4
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_MMC_CARD_HSI2_IPCLKPORT_PCLK									0x20b8
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4A_HSI2_IPCLKPORT_ACLK									0x2094
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4A_HSI2_IPCLKPORT_PCLK									0x2098
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4B_HSI2_IPCLKPORT_ACLK									0x209c
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4B_HSI2_IPCLKPORT_PCLK									0x20a0
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_UFS_EMBD_HSI2_IPCLKPORT_ACLK									0x20cc
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_UFS_EMBD_HSI2_IPCLKPORT_PCLK									0x20d0
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_RSTNSYNC_CLK_HSI2_BUS_IPCLKPORT_CLK								0x20d8
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_RSTNSYNC_CLK_HSI2_OSCCLK_IPCLKPORT_CLK								0x20dc
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_SSMT_HSI2_IPCLKPORT_ACLK										0x20e0
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_SSMT_HSI2_IPCLKPORT_PCLK										0x20e4
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_SYSMMU_HSI2_IPCLKPORT_CLK_S2									0x20c0
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_SYSREG_HSI2_IPCLKPORT_PCLK									0x20e8
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_DBI_1_IPCLKPORT_ACLK								0x20c8
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_DBI_1_IPCLKPORT_PCLK								0x20cc
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_SLV_1_IPCLKPORT_ACLK								0x20d0
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_SLV_1_IPCLKPORT_PCLK								0x20d4
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_DBI_1_IPCLKPORT_ACLK								0x20d8
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_DBI_1_IPCLKPORT_PCLK								0x20dc
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_SLV_1_IPCLKPORT_ACLK								0x20e0
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_SLV_1_IPCLKPORT_PCLK								0x20e4
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UFS_EMBD_IPCLKPORT_I_ACLK										0x210c
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UFS_EMBD_IPCLKPORT_I_CLK_UNIPRO									0x2110
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_UFS_EMBD_IPCLKPORT_I_FMP_CLK									0x2114
-#define CLK_CON_GAT_GOUT_BLK_HSI2_UID_XIU_D_HSI2_IPCLKPORT_ACLK										0x20f4
 #define CLK_CON_GAT_GOUT_BLK_HSI2_UID_XIU_P_HSI2_IPCLKPORT_ACLK										0x211c
 #define DMYQCH_CON_PCIE_GEN4_1_QCH_SCLK_1												0x3000
 #define PCH_CON_LHM_AXI_P_HSI2_PCH													0x3008
@@ -2442,249 +2403,6 @@ static const struct samsung_mux_clock hsi2_mux_clks[] __initconst = {
 	    4, 1),
 };
 
-static const struct samsung_gate_clock hsi2_gate_clks[] __initconst = {
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_003_PHY_REFCLK_IN,
-	     "gout_hsi2_pcie_gen4_1_pcie_003_phy_refclk_in",
-	     "mout_hsi2_pcie_user",
-	     CLK_CON_GAT_CLK_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_PCIE_SUB_CTRL_INST_0_PHY_REFCLK_IN,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_004_PHY_REFCLK_IN,
-	     "gout_hsi2_pcie_gen4_1_pcie_004_phy_refclk_in",
-	     "mout_hsi2_pcie_user",
-	     CLK_CON_GAT_CLK_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_PCIE_SUB_CTRL_INST_0_PHY_REFCLK_IN,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_SSMT_PCIE_IA_GEN4A_1_ACLK,
-	     "gout_hsi2_ssmt_pcie_ia_gen4a_1_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4A_1_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_SSMT_PCIE_IA_GEN4A_1_PCLK,
-	     "gout_hsi2_ssmt_pcie_ia_gen4a_1_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4A_1_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_SSMT_PCIE_IA_GEN4B_1_ACLK,
-	     "gout_hsi2_ssmt_pcie_ia_gen4b_1_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4B_1_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_SSMT_PCIE_IA_GEN4B_1_PCLK,
-	     "gout_hsi2_ssmt_pcie_ia_gen4b_1_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_CLK_BLK_HSI2_UID_SSMT_PCIE_IA_GEN4B_1_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_D_TZPC_HSI2_PCLK,
-	     "gout_hsi2_d_tzpc_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_D_TZPC_HSI2_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_GPC_HSI2_PCLK,
-	     "gout_hsi2_gpc_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_GPC_HSI2_IPCLKPORT_PCLK, 21, 0, 0),
-	GATE(CLK_GOUT_HSI2_GPIO_HSI2_PCLK,
-	     "gout_hsi2_gpio_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_GPIO_HSI2_IPCLKPORT_PCLK, 21,
-	     CLK_IGNORE_UNUSED, 0),
-	/* Disabling this clock makes the system hang. Mark the clock as critical. */
-	GATE(CLK_GOUT_HSI2_HSI2_CMU_HSI2_PCLK,
-	     "gout_hsi2_hsi2_cmu_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_HSI2_CMU_HSI2_IPCLKPORT_PCLK,
-	     21, CLK_IS_CRITICAL, 0),
-	/* Disabling this clock makes the system hang. Mark the clock as critical. */
-	GATE(CLK_GOUT_HSI2_LHM_AXI_P_HSI2_I_CLK,
-	     "gout_hsi2_lhm_axi_p_hsi2_i_clk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_LHM_AXI_P_HSI2_IPCLKPORT_I_CLK,
-	     21, CLK_IS_CRITICAL, 0),
-	/* TODO: should have a driver for this */
-	GATE(CLK_GOUT_HSI2_LHS_ACEL_D_HSI2_I_CLK,
-	     "gout_hsi2_lhs_acel_d_hsi2_i_clk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_LHS_ACEL_D_HSI2_IPCLKPORT_I_CLK,
-	     21, CLK_IGNORE_UNUSED, 0),
-	GATE(CLK_GOUT_HSI2_MMC_CARD_I_ACLK,
-	     "gout_hsi2_mmc_card_i_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_MMC_CARD_IPCLKPORT_I_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_MMC_CARD_SDCLKIN,
-	     "gout_hsi2_mmc_card_sdclkin", "mout_hsi2_mmc_card_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_MMC_CARD_IPCLKPORT_SDCLKIN,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_003_DBI_ACLK_UG,
-	     "gout_hsi2_pcie_gen4_1_pcie_003_dbi_aclk_ug", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_G4X2_DWC_PCIE_CTL_INST_0_DBI_ACLK_UG,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_003_MSTR_ACLK_UG,
-	     "gout_hsi2_pcie_gen4_1_pcie_003_mstr_aclk_ug",
-	     "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_G4X2_DWC_PCIE_CTL_INST_0_MSTR_ACLK_UG,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_003_SLV_ACLK_UG,
-	     "gout_hsi2_pcie_gen4_1_pcie_003_slv_aclk_ug", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_G4X2_DWC_PCIE_CTL_INST_0_SLV_ACLK_UG,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_003_I_DRIVER_APB_CLK,
-	     "gout_hsi2_pcie_gen4_1_pcie_003_i_driver_apb_clk",
-	     "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_003_PCIE_SUB_CTRL_INST_0_I_DRIVER_APB_CLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_004_DBI_ACLK_UG,
-	     "gout_hsi2_pcie_gen4_1_pcie_004_dbi_aclk_ug", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_G4X1_DWC_PCIE_CTL_INST_0_DBI_ACLK_UG,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_004_MSTR_ACLK_UG,
-	     "gout_hsi2_pcie_gen4_1_pcie_004_mstr_aclk_ug",
-	     "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_G4X1_DWC_PCIE_CTL_INST_0_MSTR_ACLK_UG,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_004_SLV_ACLK_UG,
-	     "gout_hsi2_pcie_gen4_1_pcie_004_slv_aclk_ug", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_G4X1_DWC_PCIE_CTL_INST_0_SLV_ACLK_UG,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCIE_004_I_DRIVER_APB_CLK,
-	     "gout_hsi2_pcie_gen4_1_pcie_004_i_driver_apb_clk",
-	     "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCIE_004_PCIE_SUB_CTRL_INST_0_I_DRIVER_APB_CLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCS_PMA_PHY_UDBG_I_APB_PCLK,
-	     "gout_hsi2_pcie_gen4_1_pcs_pma_phy_udbg_i_apb_pclk",
-	     "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCS_PMA_INST_0_PHY_UDBG_I_APB_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCS_PMA_PIPE_PAL_PCIE_I_APB_PCLK,
-	     "gout_hsi2_pcie_gen4_1_pcs_pma_pipe_pal_pcie_i_apb_pclk",
-	     "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCS_PMA_INST_0_PIPE_PAL_PCIE_INST_0_I_APB_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_GEN4_1_PCS_PMA_PCIEPHY210X2_QCH_I_APB_PCLK,
-	     "gout_hsi2_pcie_gen4_1_pcs_pma_pciephy210x2_qch_i_apb_pclk",
-	     "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_GEN4_1_IPCLKPORT_PCS_PMA_INST_0_SF_PCIEPHY210X2_LN05LPE_QCH_TM_WRAPPER_INST_0_I_APB_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_IA_GEN4A_1_I_CLK,
-	     "gout_hsi2_pcie_ia_gen4a_1_i_clk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_IA_GEN4A_1_IPCLKPORT_I_CLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PCIE_IA_GEN4B_1_I_CLK,
-	     "gout_hsi2_pcie_ia_gen4b_1_i_clk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PCIE_IA_GEN4B_1_IPCLKPORT_I_CLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PPMU_HSI2_ACLK,
-	     "gout_hsi2_ppmu_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PPMU_HSI2_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_PPMU_HSI2_PCLK,
-	     "gout_hsi2_ppmu_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_PPMU_HSI2_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_QE_MMC_CARD_HSI2_ACLK,
-	     "gout_hsi2_qe_mmc_card_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_MMC_CARD_HSI2_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_QE_MMC_CARD_HSI2_PCLK,
-	     "gout_hsi2_qe_mmc_card_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_MMC_CARD_HSI2_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_QE_PCIE_GEN4A_HSI2_ACLK,
-	     "gout_hsi2_qe_pcie_gen4a_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4A_HSI2_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_QE_PCIE_GEN4A_HSI2_PCLK,
-	     "gout_hsi2_qe_pcie_gen4a_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4A_HSI2_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_QE_PCIE_GEN4B_HSI2_ACLK,
-	     "gout_hsi2_qe_pcie_gen4b_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4B_HSI2_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_QE_PCIE_GEN4B_HSI2_PCLK,
-	     "gout_hsi2_qe_pcie_gen4b_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_PCIE_GEN4B_HSI2_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_QE_UFS_EMBD_HSI2_ACLK,
-	     "gout_hsi2_qe_ufs_embd_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_UFS_EMBD_HSI2_IPCLKPORT_ACLK,
-	     21, CLK_IS_CRITICAL, 0),
-	GATE(CLK_GOUT_HSI2_QE_UFS_EMBD_HSI2_PCLK,
-	     "gout_hsi2_qe_ufs_embd_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_QE_UFS_EMBD_HSI2_IPCLKPORT_PCLK,
-	     21, CLK_IS_CRITICAL, 0),
-	GATE(CLK_GOUT_HSI2_CLK_HSI2_BUS_CLK,
-	     "gout_hsi2_clk_hsi2_bus_clk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_RSTNSYNC_CLK_HSI2_BUS_IPCLKPORT_CLK,
-	     21, CLK_IS_CRITICAL, 0),
-	GATE(CLK_GOUT_HSI2_CLK_HSI2_OSCCLK_CLK,
-	     "gout_hsi2_clk_hsi2_oscclk_clk", "oscclk",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_RSTNSYNC_CLK_HSI2_OSCCLK_IPCLKPORT_CLK,
-	     21, 0, 0),
-	/* TODO: should have a driver for this */
-	GATE(CLK_GOUT_HSI2_SSMT_HSI2_ACLK,
-	     "gout_hsi2_ssmt_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_SSMT_HSI2_IPCLKPORT_ACLK,
-	     21, CLK_IGNORE_UNUSED, 0),
-	/* TODO: should have a driver for this */
-	GATE(CLK_GOUT_HSI2_SSMT_HSI2_PCLK,
-	     "gout_hsi2_ssmt_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_SSMT_HSI2_IPCLKPORT_PCLK,
-	     21, CLK_IGNORE_UNUSED, 0),
-	/* TODO: should have a driver for this */
-	GATE(CLK_GOUT_HSI2_SYSMMU_HSI2_CLK_S2,
-	     "gout_hsi2_sysmmu_hsi2_clk_s2", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_SYSMMU_HSI2_IPCLKPORT_CLK_S2,
-	     21, CLK_IGNORE_UNUSED, 0),
-	GATE(CLK_GOUT_HSI2_SYSREG_HSI2_PCLK,
-	     "gout_hsi2_sysreg_hsi2_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_SYSREG_HSI2_IPCLKPORT_PCLK,
-	     21, CLK_IS_CRITICAL, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4A_DBI_1_ACLK,
-	     "gout_hsi2_uasc_pcie_gen4a_dbi_1_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_DBI_1_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4A_DBI_1_PCLK,
-	     "gout_hsi2_uasc_pcie_gen4a_dbi_1_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_DBI_1_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4A_SLV_1_ACLK,
-	     "gout_hsi2_uasc_pcie_gen4a_slv_1_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_SLV_1_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4A_SLV_1_PCLK,
-	     "gout_hsi2_uasc_pcie_gen4a_slv_1_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4A_SLV_1_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4B_DBI_1_ACLK,
-	     "gout_hsi2_uasc_pcie_gen4b_dbi_1_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_DBI_1_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4B_DBI_1_PCLK,
-	     "gout_hsi2_uasc_pcie_gen4b_dbi_1_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_DBI_1_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4B_SLV_1_ACLK,
-	     "gout_hsi2_uasc_pcie_gen4b_slv_1_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_SLV_1_IPCLKPORT_ACLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UASC_PCIE_GEN4B_SLV_1_PCLK,
-	     "gout_hsi2_uasc_pcie_gen4b_slv_1_pclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UASC_PCIE_GEN4B_SLV_1_IPCLKPORT_PCLK,
-	     21, 0, 0),
-	GATE(CLK_GOUT_HSI2_UFS_EMBD_I_ACLK,
-	     "gout_hsi2_ufs_embd_i_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UFS_EMBD_IPCLKPORT_I_ACLK,
-	     21, CLK_IS_CRITICAL, 0),
-	GATE(CLK_GOUT_HSI2_UFS_EMBD_I_CLK_UNIPRO,
-	     "gout_hsi2_ufs_embd_i_clk_unipro", "mout_hsi2_ufs_embd_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UFS_EMBD_IPCLKPORT_I_CLK_UNIPRO,
-	     21, CLK_IS_CRITICAL, 0),
-	GATE(CLK_GOUT_HSI2_UFS_EMBD_I_FMP_CLK,
-	     "gout_hsi2_ufs_embd_i_fmp_clk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_UFS_EMBD_IPCLKPORT_I_FMP_CLK,
-	     21, CLK_IS_CRITICAL, 0),
-	/* TODO: should have a driver for this */
-	GATE(CLK_GOUT_HSI2_XIU_D_HSI2_ACLK,
-	     "gout_hsi2_xiu_d_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_XIU_D_HSI2_IPCLKPORT_ACLK,
-	     21, CLK_IGNORE_UNUSED, 0),
-	/* TODO: should have a driver for this */
-	GATE(CLK_GOUT_HSI2_XIU_P_HSI2_ACLK,
-	     "gout_hsi2_xiu_p_hsi2_aclk", "mout_hsi2_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_HSI2_UID_XIU_P_HSI2_IPCLKPORT_ACLK,
-	     21, CLK_IGNORE_UNUSED, 0),
-};
-
 
 /*
  * zuma (Tensor G3, Pixel 8 Pro) HSI2: the same CMU with one PCIe GEN3A_1 x1
@@ -2703,27 +2421,6 @@ static const struct samsung_gate_clock hsi2_gate_clks[] __initconst = {
 #define ZUMA_G3_HSI2_PCIE_GEN3A_1_PHY_QCH_APB_PCLK          0x2020
 #define ZUMA_G3_HSI2_PCIE_IA_GEN3A_1_I_CLK                  0x20a4
 
-static const struct samsung_cmu_info hsi2_cmu_info __initconst = {
-	.mux_clks		= hsi2_mux_clks,
-	.nr_mux_clks		= ARRAY_SIZE(hsi2_mux_clks),
-	.gate_clks		= hsi2_gate_clks,
-	.nr_gate_clks		= ARRAY_SIZE(hsi2_gate_clks),
-	.nr_clk_ids		= CLKS_NR_HSI2,
-	/*
-	 * No save list: this CMU is not inside a power domain (see the pd
-	 * phandles in zumapro.dtsi), so nothing here loses state across sleep --
-	 * a clock-gated register keeps its value. The vendor PMU-calibration
-	 * table for Zuma has no *_save[] for this CMU either, and every offset
-	 * we do read on a power-down has to exist: a hole in the CMU's decode
-	 * raises an SError and resets the SoC.
-	 */
-	.clk_name		= "bus",
-	.auto_clock_gate        = true,
-	.gate_dbg_offset        = GS101_GATE_DBG_OFFSET,
-	.option_offset		= HSI2_CMU_HSI2_CONTROLLER_OPTION,
-	.drcg_offset		= GS101_DRCG_EN_OFFSET,
-	.memclk_offset		= GS101_MEMCLK_OFFSET,
-};
 /* zumapro entries whose registers downstream zuma confirms identical. */
 static const struct samsung_gate_clock zuma_g3_hsi2_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_HSI2_D_TZPC_HSI2_PCLK,
@@ -3471,7 +3168,7 @@ static const struct samsung_cmu_info misc_cmu_info __initconst = {
 	.nr_clk_ids		= CLKS_NR_MISC,
 	/*
 	 * No save list: this CMU is not inside a power domain (see the pd
-	 * phandles in zumapro.dtsi), so nothing here loses state across sleep --
+	 * phandles in zuma.dtsi), so nothing here loses state across sleep --
 	 * a clock-gated register keeps its value. The vendor PMU-calibration
 	 * table for Zuma has no *_save[] for this CMU either, and every offset
 	 * we do read on a power-down has to exist: a hole in the CMU's decode
@@ -3492,8 +3189,6 @@ static void __init zuma_cmu_misc_init(struct device_node *np)
 
 /* Register CMU_MISC early, as it's needed for MCT timer */
 CLK_OF_DECLARE(zuma_cmu_misc, "google,zuma-cmu-misc",
-	       zuma_cmu_misc_init);
-CLK_OF_DECLARE(zumapro_cmu_misc, "google,zumapro-cmu-misc",
 	       zuma_cmu_misc_init);
 
 /* ---- CMU_PERIC0 ---------------------------------------------------------- */
@@ -3895,7 +3590,7 @@ static const struct samsung_cmu_info peric0_cmu_info __initconst = {
 	.nr_clk_ids		= CLKS_NR_PERIC0,
 	/*
 	 * No save list: this CMU is not inside a power domain (see the pd
-	 * phandles in zumapro.dtsi), so nothing here loses state across sleep --
+	 * phandles in zuma.dtsi), so nothing here loses state across sleep --
 	 * a clock-gated register keeps its value. The vendor PMU-calibration
 	 * table for Zuma has no *_save[] for this CMU either, and every offset
 	 * we do read on a power-down has to exist: a hole in the CMU's decode
@@ -4178,7 +3873,7 @@ static const struct samsung_cmu_info peric1_cmu_info __initconst = {
 	.nr_clk_ids		= CLKS_NR_PERIC1,
 	/*
 	 * No save list: this CMU is not inside a power domain (see the pd
-	 * phandles in zumapro.dtsi), so nothing here loses state across sleep --
+	 * phandles in zuma.dtsi), so nothing here loses state across sleep --
 	 * a clock-gated register keeps its value. The vendor PMU-calibration
 	 * table for Zuma has no *_save[] for this CMU either, and every offset
 	 * we do read on a power-down has to exist: a hole in the CMU's decode
@@ -4594,66 +4289,39 @@ static void __init zuma_g3_hsi0_build(void)
 
 static int __init zuma_cmu_probe(struct platform_device *pdev)
 {
-	if (of_device_is_compatible(pdev->dev.of_node, "google,zuma-g3-cmu-apm"))
+	if (of_device_is_compatible(pdev->dev.of_node, "google,zuma-cmu-apm"))
 		zuma_g3_apm_build();
-	if (of_device_is_compatible(pdev->dev.of_node, "google,zuma-g3-cmu-hsi0"))
+	if (of_device_is_compatible(pdev->dev.of_node, "google,zuma-cmu-hsi0"))
 		zuma_g3_hsi0_build();
 	return exynos_arm64_register_cmu_pm(pdev, true);
 }
 
 static const struct of_device_id zuma_cmu_of_match[] = {
 	{
-		.compatible = "google,zuma-cmu-apm",
-		.data = &apm_cmu_info,
-	}, {
 		/* filled in by zuma_g3_apm_build() before registration */
-		.compatible = "google,zuma-g3-cmu-apm",
+		.compatible = "google,zuma-cmu-apm",
 		.data = &zuma_g3_apm_cmu_info,
 	}, {
 		.compatible = "google,zuma-cmu-dpu",
 		.data = &dpu_cmu_info,
 	}, {
-		.compatible = "google,zuma-cmu-hsi0",
-		.data = &hsi0_cmu_info,
-	}, {
-		.compatible = "google,zumapro-cmu-hsi0",
-		.data = &hsi0_cmu_info,
-	}, {
 		/* filled in by zuma_g3_hsi0_build() before registration */
-		.compatible = "google,zuma-g3-cmu-hsi0",
+		.compatible = "google,zuma-cmu-hsi0",
 		.data = &zuma_g3_hsi0_cmu_info,
 	}, {
 		.compatible = "google,zuma-cmu-hsi1",
 		.data = &hsi1_cmu_info,
 	}, {
-		.compatible = "google,zumapro-cmu-hsi1",
-		.data = &hsi1_cmu_info,
-	}, {
 		.compatible = "google,zuma-cmu-hsi2",
-		.data = &hsi2_cmu_info,
-	}, {
-		.compatible = "google,zumapro-cmu-hsi2",
-		.data = &hsi2_cmu_info,
-	}, {
-		.compatible = "google,zuma-g3-cmu-hsi2",
 		.data = &zuma_g3_hsi2_cmu_info,
 	}, {
 		.compatible = "google,zuma-cmu-peric0",
 		.data = &peric0_cmu_info,
 	}, {
-		.compatible = "google,zumapro-cmu-peric0",
-		.data = &peric0_cmu_info,
-	}, {
 		.compatible = "google,zuma-cmu-peric1",
 		.data = &peric1_cmu_info,
 	}, {
-		.compatible = "google,zumapro-cmu-peric1",
-		.data = &peric1_cmu_info,
-	}, {
 		.compatible = "google,zuma-cmu-mfc",
-		.data = &mfc_cmu_info,
-	}, {
-		.compatible = "google,zumapro-cmu-mfc",
 		.data = &mfc_cmu_info,
 	}, {
 	},
