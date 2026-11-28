@@ -1147,7 +1147,7 @@ static void usf_iio_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id usf_iio_of_match[] = {
-	{ .compatible = "google,aoc-usf" },
+	{ .compatible = "google,zuma-aoc-usf" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, usf_iio_of_match);

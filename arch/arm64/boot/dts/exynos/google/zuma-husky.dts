@@ -38,8 +38,8 @@
 	 * a software card, not a device.
 	 */
 	aoc_sound: aoc-sound {
-		compatible = "google,aoc-sound";
-		aoc = <&aoc>;
+		compatible = "google,zuma-aoc-sound";
+		google,aoc = <&aoc>;
 
 		/* Both amplifiers listening to the AOC's TDM: left on slot 0,
 		 * right on slot 1.
@@ -569,11 +569,11 @@
 
 &aoc {
 	firmware-name = "google/zuma/aoc.bin";
-	aoc-board-id = <0x40202>;
-	aoc-board-rev = <0x10000>;
+	google,board-id = <0x40202>;
+	google,board-rev = <0x10000>;
 
-	sensor_1v8-supply = <&s_ldo7_reg>;
-	sensor_3v3-supply = <&s_ldo5_reg>;
+	sensor-1v8-supply = <&s_ldo7_reg>;
+	sensor-3v3-supply = <&s_ldo5_reg>;
 
 	/*
 	 * husky's sensor registry: /vendor/etc/sensors/registry, copied
@@ -624,7 +624,7 @@
 	 * display state.
 	 */
 	aoc_usf: aoc-usf {
-		compatible = "google,aoc-usf";
+		compatible = "google,zuma-aoc-usf";
 		google,aoc = <&aoc>;
 		panel = <&panel0>;
 	};
@@ -647,7 +647,7 @@
 	 * the panel is off.
 	 */
 	aoc-gesture-wake {
-		compatible = "google,aoc-gesture-wake";
+		compatible = "google,zuma-aoc-gesture-wake";
 		google,aoc = <&aoc>;
 		panel = <&panel0>;
 	};
@@ -803,8 +803,8 @@
 
 / {
 	bluetooth {
-		compatible = "google,aoc-bluetooth";
-		aoc = <&aoc>;
+		compatible = "google,zuma-aoc-bluetooth";
+		google,aoc = <&aoc>;
 		shutdown-gpios = <&gpn8 0 GPIO_ACTIVE_HIGH>;		/* BT_REG_ON */
 		device-wakeup-gpios = <&gpn9 0 GPIO_ACTIVE_HIGH>;	/* BT_DEV_WAKE */
 		/* bt-ble-dbo-le downstream: clocks BT_REG_ON into the chip */
@@ -930,7 +930,7 @@
 
 			/*
 			 * The AoC's sensor rails (downstream zuma-common.dtsi:
-			 * sensor_1v8 = LDO7S, sensor_3v3 = LDO5S).  Enable-only:
+			 * sensor-1v8 = LDO7S, sensor-3v3 = LDO5S).  Enable-only:
 			 * the bootloader's levels are what the sensors expect.
 			 */
 			s_ldo5_reg: ldo5s {

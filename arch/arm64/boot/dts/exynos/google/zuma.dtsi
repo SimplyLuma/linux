@@ -2056,9 +2056,9 @@
 		 * before starting the core.
 		 */
 		aoc: aoc {
-			compatible = "google,aoc";
+			compatible = "google,zuma-aoc";
 			memory-region = <&aoc_reserve>;
-			gsa-device = <&gsa>;
+			google,gsa = <&gsa>;
 			iommus = <&sysmmu_aoc>;
 			/*
 			 * The AOC2AP doorbell interrupts, one per mailbox block

@@ -249,7 +249,7 @@ out:
 
 /**
  * gsa_load_aoc_fw_image() - have the GSA authenticate and load an AOC image
- * @gsa:    the GSA device, resolved from the consumer's "gsa-device" phandle
+ * @gsa:    the GSA device, resolved from the consumer's "google,gsa" phandle
  * @header: DMA address of the image's 4K authentication header (coherent memory
  *          the GSA reads by DMA)
  * @body:   physical address of the image body, already staged where the GSA can

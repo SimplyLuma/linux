@@ -744,7 +744,7 @@ static int aoc_bt_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	bt->dev = dev;
 
-	np = of_parse_phandle(dev->of_node, "aoc", 0);
+	np = of_parse_phandle(dev->of_node, "google,aoc", 0);
 	if (!np)
 		return dev_err_probe(dev, -EINVAL, "no aoc phandle\n");
 	aoc_pdev = of_find_device_by_node(np);
@@ -845,7 +845,7 @@ static void aoc_bt_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id aoc_bt_of_match[] = {
-	{ .compatible = "google,aoc-bluetooth" },
+	{ .compatible = "google,zuma-aoc-bluetooth" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, aoc_bt_of_match);

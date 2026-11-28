@@ -1763,7 +1763,7 @@ static int aoc_audio_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	/* The AOC that owns the audio services; defer until it is up. */
-	np = of_parse_phandle(dev->of_node, "aoc", 0);
+	np = of_parse_phandle(dev->of_node, "google,aoc", 0);
 	if (!np)
 		return dev_err_probe(dev, -EINVAL, "no aoc phandle\n");
 	aoc_pdev = of_find_device_by_node(np);
@@ -1866,7 +1866,7 @@ static void aoc_audio_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id aoc_audio_of_match[] = {
-	{ .compatible = "google,aoc-sound" },
+	{ .compatible = "google,zuma-aoc-sound" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, aoc_audio_of_match);

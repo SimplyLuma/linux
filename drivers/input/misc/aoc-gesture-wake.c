@@ -619,7 +619,7 @@ static void agw_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id agw_of_match[] = {
-	{ .compatible = "google,aoc-gesture-wake" },
+	{ .compatible = "google,zuma-aoc-gesture-wake" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, agw_of_match);

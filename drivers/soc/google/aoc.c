@@ -1420,8 +1420,8 @@ DEFINE_SHOW_ATTRIBUTE(aoc_services);
  * still probes.
  */
 static const char * const aoc_sensor_supplies[] = {
-	"sensor_1v8",
-	"sensor_3v3",
+	"sensor-1v8",
+	"sensor-3v3",
 };
 
 static int aoc_enable_sensor_rails(struct device *dev)
@@ -1473,9 +1473,9 @@ static int aoc_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to enable sensor rails\n");
 
 	/* The GSA that will authenticate our image. */
-	np = of_parse_phandle(dev->of_node, "gsa-device", 0);
+	np = of_parse_phandle(dev->of_node, "google,gsa", 0);
 	if (!np)
-		return dev_err_probe(dev, -EINVAL, "no gsa-device phandle\n");
+		return dev_err_probe(dev, -EINVAL, "no google,gsa phandle\n");
 	gsa_pdev = of_find_device_by_node(np);
 	of_node_put(np);
 	if (!gsa_pdev)
@@ -1528,8 +1528,8 @@ static int aoc_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_put_gsa;
 
-	of_property_read_u32(dev->of_node, "aoc-board-id", &aoc->board_id);
-	of_property_read_u32(dev->of_node, "aoc-board-rev", &aoc->board_rev);
+	of_property_read_u32(dev->of_node, "google,board-id", &aoc->board_id);
+	of_property_read_u32(dev->of_node, "google,board-rev", &aoc->board_rev);
 	of_property_read_u32(dev->of_node, "google,wifi-chip", &aoc->wifi_chip);
 	aoc_read_chipid(aoc);
 
@@ -1631,7 +1631,7 @@ static void aoc_remove(struct platform_device *pdev)
 
 
 static const struct of_device_id aoc_of_match[] = {
-	{ .compatible = "google,aoc" },
+	{ .compatible = "google,zuma-aoc" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, aoc_of_match);

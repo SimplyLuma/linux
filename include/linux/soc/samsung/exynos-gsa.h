@@ -15,7 +15,7 @@ struct device;
 
 /**
  * gsa_load_aoc_fw_image() - have the GSA authenticate and load an AOC image
- * @gsa:    the GSA device (resolve it from a "gsa-device" phandle)
+ * @gsa:    the GSA device (resolve it from a "google,gsa" phandle)
  * @header: DMA address of the image's authentication header (in coherent memory
  *          the GSA can read by DMA)
  * @body:   physical address of the image body, staged where the GSA can read it
