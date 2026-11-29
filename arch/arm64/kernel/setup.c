@@ -173,6 +173,7 @@ static void __init smp_build_mpidr_hash(void)
 /* Keep the incoming blob private; import only validated native properties. */
 #include "luma_embedded_fdt.h"
 #include <linux/luma_bootloader_fdt.h>
+extern const u8 __luma_embedded_dtb_start[];
 static const void *luma_bootloader_fdt_virtual __initdata;
 static phys_addr_t luma_bootloader_fdt_phys;
 static int luma_bootloader_fdt_size;
@@ -246,18 +247,29 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	const char *name;
 
 #ifdef CONFIG_LUMA_EMBEDDED_DTB_HANDOFF
-	if (boot_args[0] && boot_args[0] != dt_phys) {
+	/*
+	 * One kernel boots every Luma board, so the embedded DT replaces the
+	 * incoming one only on the board it was built for: the bootloader's
+	 * root node must be compatible with LUMA_EMBEDDED_DTB_MATCH. Every
+	 * other board keeps its own FDT.
+	 */
+	if (dt_phys && CONFIG_LUMA_EMBEDDED_DTB_MATCH[0] != '\0') {
 		int original_size = 0;
 		/* Never replace a live physical mapping in the native FIX_FDT slot. */
-		void *original = fixmap_remap_luma_fdt(boot_args[0], &original_size,
+		void *original = fixmap_remap_luma_fdt(dt_phys, &original_size,
 						    PAGE_KERNEL_RO);
-		if (original && original_size >= sizeof(struct fdt_header) && original_size <= SZ_2M) {
+
+		if (original && original_size >= sizeof(struct fdt_header) &&
+		    original_size <= SZ_2M &&
+		    !fdt_node_check_compatible(original, 0,
+					       CONFIG_LUMA_EMBEDDED_DTB_MATCH)) {
 			luma_bootloader_fdt_virtual = original;
-			memblock_reserve(boot_args[0], original_size);
-			luma_bootloader_fdt_phys = boot_args[0];
+			memblock_reserve(dt_phys, original_size);
+			luma_bootloader_fdt_phys = dt_phys;
 			luma_bootloader_fdt_size = original_size;
-			pr_info("Luma: reserved original bootloader FDT (%d bytes)\n",
-				original_size);
+			dt_phys = __pa_symbol(__luma_embedded_dtb_start);
+			pr_info("Luma: %s board, using the embedded DT (bootloader FDT %d bytes reserved)\n",
+				CONFIG_LUMA_EMBEDDED_DTB_MATCH, original_size);
 		}
 	}
 #endif
@@ -435,7 +447,9 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	acpi_boot_table_init();
 
 	if (acpi_disabled) {
-		if (IS_ENABLED(CONFIG_LUMA_EMBEDDED_DTB_HANDOFF))
+		/* The embedded DT lives in init memory: copy it out. */
+		if (IS_ENABLED(CONFIG_LUMA_EMBEDDED_DTB_HANDOFF) &&
+		    luma_bootloader_fdt_virtual)
 			unflatten_and_copy_device_tree();
 		else
 			unflatten_device_tree();
