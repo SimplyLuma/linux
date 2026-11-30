@@ -2,10 +2,11 @@
 /*
  * Bluetooth HCI transport over the Google AOC coprocessor.
  *
- * On Tensor phones from zuma on (Pixel 9 / komodo) the Bluetooth controller of
- * the BCM4390 combo chip is not wired to the AP at all: its HCI UART lands on
- * the AOC (Always-On Compute) coprocessor, whose firmware runs a Pigweed
- * "btproxy" HCI stack and relays H4 traffic to the host over AOC IPC.  The
+ * On Tensor phones from Tensor G3 (zuma, Pixel 8) on, the Bluetooth controller
+ * of the Broadcom Wi-Fi/Bluetooth combo chip (BCM4398 on the Pixel 8 Pro) is
+ * not wired to the AP at all: its HCI UART lands on the AOC (Always-On
+ * Compute) coprocessor, whose firmware runs a Pigweed "btproxy" HCI stack and
+ * relays H4 traffic to the host over AOC IPC.  The
  * firmware image names the pieces plainly -- platform_bt_uart_driver.cc,
  * uart_[UART_MAP_BT], bt_hci_command_encoder.cc, and
  *
@@ -795,8 +796,8 @@ static int aoc_bt_probe(struct platform_device *pdev)
 	 * There is no "AOC" bus type, and the choice is not cosmetic: btbcm
 	 * selects its subver -> chip-name table on hdev->bus, with HCI_USB the
 	 * odd one out and everything else using the serial table.  What is on
-	 * the far side of the AOC here is a UART-attached BCM4390 speaking H4,
-	 * so HCI_UART picks the right table and .hcd naming.
+	 * the far side of the AOC here is a UART-attached Broadcom combo chip
+	 * speaking H4, so HCI_UART picks the right table and .hcd naming.
 	 */
 	hdev->bus = HCI_UART;
 	hci_set_drvdata(hdev, bt);

@@ -306,9 +306,10 @@ config BT_HCIAOC
 	select BT_BCM
 	select FW_LOADER
 	help
-	  Bluetooth HCI transport for Google Tensor phones (zuma and later,
-	  e.g. Pixel 9), where the BCM4390 combo chip's Bluetooth controller
-	  is owned by the AOC coprocessor rather than wired to an AP UART.
+	  Bluetooth HCI transport for Google Tensor phones from Tensor G3
+	  (zuma) on, e.g. the Pixel 8 Pro, where the Broadcom combo chip's
+	  Bluetooth controller is owned by the AOC coprocessor rather than
+	  wired to an AP UART.
 	  HCI packets are carried over an AOC IPC service; controller setup
 	  (patchram, bdaddr) uses the shared Broadcom helpers.
 
