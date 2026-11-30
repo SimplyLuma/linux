@@ -26,6 +26,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/timekeeping.h>
@@ -431,8 +432,14 @@ static int usf_read_raw(struct iio_dev *indio_dev,
 			if (ret)
 				return ret;
 		}
+		/*
+		 * Freezable: the idle stop must not run while the system is
+		 * suspending. A USF request sent then gets no answer (the
+		 * mailbox IRQ is off), and after that timeout the AoC answers
+		 * no further requests at all.
+		 */
 		if (s->proximity)
-			mod_delayed_work(system_wq, &s->usf->prox_idle_work,
+			mod_delayed_work(system_freezable_wq, &s->usf->prox_idle_work,
 					 msecs_to_jiffies(USF_PROX_IDLE_MS));
 
 		if (!READ_ONCE(s->have_last))
@@ -1146,6 +1153,23 @@ static void usf_iio_remove(struct platform_device *pdev)
 	put_device(usf->aoc_dev);
 }
 
+/*
+ * Stop an idle proximity stream while the AoC can still answer. The idle work
+ * is freezable, so it cannot fire later in the suspend; cancel it here and do
+ * its job now. A stream a buffer consumer holds open is left alone.
+ */
+static int usf_iio_suspend(struct device *dev)
+{
+	struct usf_iio *usf = dev_get_drvdata(dev);
+
+	cancel_delayed_work_sync(&usf->prox_idle_work);
+	if (usf->prox && !iio_buffer_enabled(usf->prox->indio))
+		usf_stop_sampling(usf->prox);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(usf_iio_pm_ops, usf_iio_suspend, NULL);
+
 static const struct of_device_id usf_iio_of_match[] = {
 	{ .compatible = "google,zuma-aoc-usf" },
 	{ }
@@ -1157,6 +1181,7 @@ static struct platform_driver usf_iio_driver = {
 		.name = "aoc-usf-iio",
 		.of_match_table = usf_iio_of_match,
 		.dev_groups = usf_iio_groups,
+		.pm = pm_sleep_ptr(&usf_iio_pm_ops),
 	},
 	.probe = usf_iio_probe,
 	.remove = usf_iio_remove,
