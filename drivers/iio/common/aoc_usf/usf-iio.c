@@ -38,6 +38,7 @@
 #include <linux/iio/buffer.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/kfifo_buf.h>
+#include <linux/soc/google/aoc_channel.h>
 
 #include <linux/soc/google/aoc.h>
 
@@ -58,6 +59,9 @@
 
 #define USF_LIST_MAX		64	/* enumerated sensor handles */
 #define USF_MAX_DEV		12	/* max IIO devices registered */
+
+/* The wake-class USF service; the AoC takes PM notifications only there. */
+#define USF_IIO_PM_SERVICE	"com.google.usf"
 
 /*
  * The bridge asks for USF_MODE_FUSED unless a sensor's map says otherwise.
@@ -1154,21 +1158,48 @@ static void usf_iio_remove(struct platform_device *pdev)
 }
 
 /*
- * Stop an idle proximity stream while the AoC can still answer. The idle work
- * is freezable, so it cannot fire later in the suspend; cancel it here and do
- * its job now. A stream a buffer consumer holds open is left alone.
+ * The AoC USF server expects to be told when the AP goes to sleep and when it
+ * is back, as the vendor driver does from its .prepare and .complete: without
+ * it the server can stop answering control requests after a resume.  Anything
+ * that still needs an answer has to go out before SUSPEND_PREPARE, so stop an
+ * idle proximity stream here first.  The idle work is freezable, so it cannot
+ * fire later in the suspend; cancel it and do its job now.  A stream a buffer
+ * consumer holds open is left alone.
  */
-static int usf_iio_suspend(struct device *dev)
+static int usf_iio_prepare(struct device *dev)
 {
 	struct usf_iio *usf = dev_get_drvdata(dev);
+	int ret;
 
 	cancel_delayed_work_sync(&usf->prox_idle_work);
 	if (usf->prox && !iio_buffer_enabled(usf->prox->indio))
 		usf_stop_sampling(usf->prox);
+
+	if (usf->enumerated) {
+		ret = aocc_kernel_notify_pm(usf->aoc_dev, USF_IIO_PM_SERVICE,
+					    true);
+		if (ret)
+			dev_warn(dev, "suspend-prepare notify failed: %d\n", ret);
+	}
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(usf_iio_pm_ops, usf_iio_suspend, NULL);
+static void usf_iio_complete(struct device *dev)
+{
+	struct usf_iio *usf = dev_get_drvdata(dev);
+	int ret;
+
+	if (!usf->enumerated)
+		return;
+	ret = aocc_kernel_notify_pm(usf->aoc_dev, USF_IIO_PM_SERVICE, false);
+	if (ret)
+		dev_warn(dev, "wakeup-complete notify failed: %d\n", ret);
+}
+
+static const struct dev_pm_ops usf_iio_pm_ops = {
+	.prepare = pm_sleep_ptr(usf_iio_prepare),
+	.complete = pm_sleep_ptr(usf_iio_complete),
+};
 
 static const struct of_device_id usf_iio_of_match[] = {
 	{ .compatible = "google,zuma-aoc-usf" },

@@ -374,6 +374,30 @@ void aocc_kernel_close_channel(struct aocc_channel *chan)
 }
 EXPORT_SYMBOL_GPL(aocc_kernel_close_channel);
 
+int aocc_kernel_notify_pm(struct device *aoc_dev, const char *service_name,
+			  bool suspending)
+{
+	enum aocc_cmd_code code = suspending ? AOCC_CMD_SUSPEND_PREPARE :
+					       AOCC_CMD_WAKEUP_COMPLETE;
+	struct aocc_transport *tr;
+	int ret = -ENODEV;
+
+	if (!aoc_dev || !service_name)
+		return -EINVAL;
+
+	mutex_lock(&aocc_transports_lock);
+	list_for_each_entry(tr, &aocc_transports, node) {
+		if (tr->aoc_dev == aoc_dev && !strcmp(tr->name, service_name)) {
+			ret = aocc_send_cmd(tr, code, 0);
+			break;
+		}
+	}
+	mutex_unlock(&aocc_transports_lock);
+
+	return ret < 0 ? ret : 0;
+}
+EXPORT_SYMBOL_GPL(aocc_kernel_notify_pm);
+
 MODULE_AUTHOR("Trijal Saha <trijalsaha2012@gmail.com>");
 MODULE_DESCRIPTION("Google AoC channelized comms, in-kernel client");
 MODULE_LICENSE("GPL");

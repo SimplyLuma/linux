@@ -71,6 +71,21 @@ int aocc_kernel_write(struct aocc_channel *chan, const void *payload,
 /** aocc_kernel_close_channel() - close a channel (NULL / ERR_PTR tolerated) */
 void aocc_kernel_close_channel(struct aocc_channel *chan);
 
+/**
+ * aocc_kernel_notify_pm() - tell the AOC side of a service that the AP sleeps
+ * @aoc_dev: the AOC platform device the service belongs to
+ * @service_name: AOCC service name, e.g. "com.google.usf"
+ * @suspending: true before system suspend, false once resume has completed
+ *
+ * Sends the control-channel SUSPEND_PREPARE or WAKEUP_COMPLETE command on a
+ * service the demux is already attached to.  No reply is expected.
+ *
+ * May sleep.  Return: 0, -ENODEV if the service is not attached, or a
+ * negative errno from the ring write.
+ */
+int aocc_kernel_notify_pm(struct device *aoc_dev, const char *service_name,
+			  bool suspending);
+
 /* Largest message the AOC accepts, header included. */
 #define AOCC_MAX_MSG_SIZE	1024
 #define AOCC_MAX_PAYLOAD	(AOCC_MAX_MSG_SIZE - sizeof(u32))
