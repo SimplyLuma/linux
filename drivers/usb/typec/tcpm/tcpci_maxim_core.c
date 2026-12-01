@@ -522,6 +522,26 @@ static void process_tx(struct max_tcpci_chip *chip, u16 status)
 		max_tcpci_init_regs(chip);
 }
 
+/*
+ * Close the USB switches whenever the port is host. A partner without USB
+ * Power Delivery, such as a keyboard or flash drive on a plain Type-C cable,
+ * never reports USB communications capability, so without this its D+/D-
+ * stay cut off from the controller while we power it. The vendor driver
+ * enables the switches for the host data role the same way. Detach opens
+ * them again through set_partner_usb_comm_capable(false).
+ */
+static void max_tcpci_set_roles(struct tcpci *tcpci, struct tcpci_data *data,
+				bool attached, enum typec_role role,
+				enum typec_data_role data_role)
+{
+	struct max_tcpci_chip *chip = tdata_to_max_tcpci(data);
+
+	if (attached && data_role == TYPEC_HOST &&
+	    max_tcpci_write8(chip, TCPC_VENDOR_USBSW_CTRL,
+			     TCPC_VENDOR_USBSW_CTRL_ENABLE_USB_DATA) < 0)
+		dev_err(chip->dev, "Failed to enable USB switches for host\n");
+}
+
 /* Enable USB switches when partner is USB communications capable */
 static void max_tcpci_set_partner_usb_comm_capable(struct tcpci *tcpci, struct tcpci_data *data,
 						   bool capable)
@@ -949,6 +969,7 @@ static int max_tcpci_probe(struct i2c_client *client)
 	chip->data.auto_discharge_disconnect = true;
 	chip->data.vbus_vsafe0v = true;
 	chip->data.set_partner_usb_comm_capable = max_tcpci_set_partner_usb_comm_capable;
+	chip->data.set_roles = max_tcpci_set_roles;
 	chip->data.check_contaminant = max_tcpci_check_contaminant;
 	chip->data.cable_comm_capable = true;
 	chip->data.attempt_vconn_swap_discovery = max_tcpci_attempt_vconn_swap_discovery;
