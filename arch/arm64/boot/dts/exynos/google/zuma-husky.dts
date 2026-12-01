@@ -502,7 +502,7 @@
 		power-supplies = <&max77759>;
 	};
 
-	/* Keep power sink-only until the external VBUS boost is supported. */
+	/* Source from the board boost, with sink preferred. */
 	husky_tcpc: usb-typec@25 {
 		compatible = "maxim,max77759-tcpci", "maxim,max33359";
 		reg = <0x25>;
@@ -518,8 +518,11 @@
 			compatible = "usb-c-connector";
 			label = "USB-C";
 			data-role = "dual";
-			power-role = "sink";
+			power-role = "dual";
+			try-power-role = "sink";
 			self-powered;
+			source-pdos = <PDO_FIXED(5000, 900, PDO_FIXED_USB_COMM |
+						 PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP)>;
 			op-sink-microwatt = <2600000>;
 			slow-charger-loop;
 			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
