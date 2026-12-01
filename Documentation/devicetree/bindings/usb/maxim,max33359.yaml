@@ -35,6 +35,21 @@ properties:
   vbus-supply:
     description: Regulator to control sourcing Vbus.
 
+  maxim,external-vbus:
+    type: boolean
+    description:
+      Verify connector voltage around use of the board's external VBUS boost.
+
+  gpio-controller: true
+
+  "#gpio-cells":
+    const: 2
+    description: The sole GPIO, at offset zero, controls the external load switch.
+
+dependencies:
+  maxim,external-vbus: [ vbus-supply ]
+  gpio-controller: [ "#gpio-cells" ]
+
 required:
   - compatible
   - reg
