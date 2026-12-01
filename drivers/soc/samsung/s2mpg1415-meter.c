@@ -20,6 +20,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/iopoll.h>
 #include <linux/math64.h>
 #include <linux/mfd/samsung/s2mpg14.h>
@@ -37,6 +38,8 @@
 #define METER_EN			BIT(0)
 /* METER_CTRL2 */
 #define ASYNC_RD			BIT(7)
+/* METER_CTRL5 */
+#define SOFT_RST			BIT(6)
 /* METER_CTRL5 and METER_CTRL7 hold the top four channels' mode bits. */
 #define METER_MODE_HI			GENMASK(3, 0)
 
@@ -140,28 +143,66 @@ static u64 s2mpg1415_read_le(const u8 *buf, unsigned int bytes)
 	return val;
 }
 
-static int s2mpg1415_meter_show(struct seq_file *s, void *unused)
+/*
+ * Latch the accumulators into the readable registers, which also restarts
+ * them, and wait for the self-clear.
+ */
+static int s2mpg1415_meter_latch(struct s2mpg1415_meter *meter)
 {
-	struct s2mpg1415_meter *meter = s->private;
-	u8 count_buf[ACC_COUNT_BYTES];
-	u32 acc_count, ctrl2;
-	int ch, ret;
+	u32 ctrl2;
+	int ret;
 
-	guard(mutex)(&meter->lock);
-
-	/*
-	 * Latch the accumulators and wait for the self-clear. The data and the
-	 * sample count are not latched at the same instant, so reading during
-	 * acquisition pairs an accumulator with a count from a different window
-	 * and skews the average by whatever the mismatch happens to be.
-	 */
 	ret = regmap_update_bits(meter->regmap, S2MPG14_METER_CTRL2,
 				 ASYNC_RD, ASYNC_RD);
 	if (ret)
 		return ret;
 
-	ret = regmap_read_poll_timeout(meter->regmap, S2MPG14_METER_CTRL2, ctrl2,
-				       !(ctrl2 & ASYNC_RD), 1000, 200000);
+	return regmap_read_poll_timeout(meter->regmap, S2MPG14_METER_CTRL2,
+					ctrl2, !(ctrl2 & ASYNC_RD), 1000, 200000);
+}
+
+/*
+ * The PMICs keep running across a warm reboot, so the meter can come up with
+ * accumulators that saturated long ago (a 20-bit count lasts about 4.7 h at
+ * 62.5 Hz) and then report the same stale average on every read.  Soft-reset
+ * it as the vendor driver does: SOFT_RST, then METER_EN again, then discard
+ * one latch.  Both bits sit in cached registers and the reset changes them
+ * behind the cache's back, so go straight to the hardware.
+ */
+static int s2mpg1415_meter_reset(struct s2mpg1415_meter *meter)
+{
+	int ret;
+
+	regcache_cache_bypass(meter->regmap, true);
+	ret = regmap_update_bits(meter->regmap, S2MPG14_METER_CTRL5,
+				 SOFT_RST, SOFT_RST);
+	if (!ret) {
+		usleep_range(10, 100);
+		ret = regmap_update_bits(meter->regmap, S2MPG14_METER_CTRL1,
+					 METER_EN, METER_EN);
+	}
+	regcache_cache_bypass(meter->regmap, false);
+	if (ret)
+		return ret;
+
+	return s2mpg1415_meter_latch(meter);
+}
+
+static int s2mpg1415_meter_show(struct seq_file *s, void *unused)
+{
+	struct s2mpg1415_meter *meter = s->private;
+	u8 count_buf[ACC_COUNT_BYTES];
+	u32 acc_count;
+	int ch, ret;
+
+	guard(mutex)(&meter->lock);
+
+	/*
+	 * The data and the sample count are not latched at the same instant,
+	 * so reading during acquisition pairs an accumulator with a count from
+	 * a different window and skews the average; the latch waits it out.
+	 */
+	ret = s2mpg1415_meter_latch(meter);
 	if (ret)
 		return ret;
 
@@ -173,6 +214,13 @@ static int s2mpg1415_meter_show(struct seq_file *s, void *unused)
 	acc_count = s2mpg1415_read_le(count_buf, ACC_COUNT_BYTES) & ACC_COUNT_MASK;
 	if (!acc_count) {
 		seq_puts(s, "no samples accumulated\n");
+		return 0;
+	}
+	if (acc_count == ACC_COUNT_MASK) {
+		ret = s2mpg1415_meter_reset(meter);
+		if (ret)
+			return ret;
+		seq_puts(s, "accumulators were saturated: meter reset, read again\n");
 		return 0;
 	}
 
@@ -281,6 +329,10 @@ static int s2mpg1415_meter_probe(struct platform_device *pdev)
 					    INT_SAMP_RATE_62P5HZ) | METER_EN);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot enable the meter\n");
+
+	ret = s2mpg1415_meter_reset(meter);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot reset the meter\n");
 
 	debugfs_create_file(meter->chip->name, 0400, NULL, meter,
 			    &s2mpg1415_meter_fops);
