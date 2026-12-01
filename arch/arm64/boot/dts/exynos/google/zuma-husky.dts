@@ -387,9 +387,17 @@
 };
 
 &usbdrd31_dwc3 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
 	status = "okay";
+
+	port {
+		husky_dwc3_role: endpoint {
+			remote-endpoint = <&husky_connector_role>;
+		};
+	};
 };
 
 &usbdrd31_phy {
@@ -494,13 +502,7 @@
 		power-supplies = <&max77759>;
 	};
 
-	/*
-	 * USB-C: the MAX77759 TCPC remains sink-only and device-only, with no
-	 * role-switch/orientation links, so it never sources VBUS or moves dwc3
-	 * off the peripheral role. Fixed 9 V PD feeds the conservative MAX77759
-	 * buck-charger limits below; dual-role, PPS and the PCA9468 direct
-	 * charger still need their board policy and thermal controls.
-	 */
+	/* Keep power sink-only until the external VBUS boost is supported. */
 	usb-typec@25 {
 		compatible = "maxim,max77759-tcpci", "maxim,max33359";
 		reg = <0x25>;
@@ -511,7 +513,7 @@
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
-			data-role = "device";
+			data-role = "dual";
 			power-role = "sink";
 			self-powered;
 			op-sink-microwatt = <2600000>;
@@ -519,6 +521,12 @@
 			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
 				     PDO_FIXED(9000, 2200, 0)>;
 			typec-power-opmode = "default";
+
+			port {
+				husky_connector_role: endpoint {
+					remote-endpoint = <&husky_dwc3_role>;
+				};
+			};
 		};
 	};
 
