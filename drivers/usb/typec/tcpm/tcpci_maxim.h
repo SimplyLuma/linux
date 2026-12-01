@@ -82,6 +82,10 @@ struct max_tcpci_chip {
 	struct regulator *vbus_reg;
 	/* Our own enable state for vbus_reg; see max_tcpci_set_vbus(). */
 	bool vbus_enabled;
+	struct mutex external_lock;
+	bool external_vbus;
+	bool external_fault;
+	bool external_stopping;
 	/* SBU/AUX pull-up rail, raised to 3.3V while DP alt mode is up */
 	struct regulator *sbu_reg;
 	bool sbu_reg_enabled;

@@ -5,12 +5,17 @@
  * MAXIM TCPCI based TCPC driver
  */
 
+#include <linux/bitfield.h>
+#include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/i2c.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/pd.h>
@@ -300,6 +305,109 @@ static void max_tcpci_cancel_sourcing_vbus_work(void *data)
 	cancel_work_sync(data);
 }
 
+#define MAX_TCPCI_VBUS_VOLTAGE_SCALE	GENMASK(11, 10)
+#define MAX_TCPCI_VSAFE0V_MAX_MV	800
+#define MAX_TCPCI_VSAFE5V_MAX_MV	5500
+
+static int max_tcpci_vbus_mv(struct max_tcpci_chip *chip)
+{
+	u16 raw;
+	int ret;
+
+	ret = max_tcpci_read16(chip, TCPC_VBUS_VOLTAGE, &raw);
+	if (ret)
+		return ret;
+
+	return (raw & TCPC_VBUS_VOLTAGE_MASK) * TCPC_VBUS_VOLTAGE_LSB_MV
+		<< FIELD_GET(MAX_TCPCI_VBUS_VOLTAGE_SCALE, raw);
+}
+
+static int max_tcpci_external_safe0v(struct max_tcpci_chip *chip)
+{
+	u8 ext, power;
+	int ret;
+
+	ret = max_tcpci_read8(chip, TCPC_EXTENDED_STATUS, &ext);
+	if (ret)
+		return ret;
+	ret = max_tcpci_read8(chip, TCPC_POWER_STATUS, &power);
+	if (ret)
+		return ret;
+	ret = max_tcpci_vbus_mv(chip);
+	if (ret < 0)
+		return ret;
+
+	dev_dbg(chip->dev, "external OTG preflight: %d mV, ext=%02x power=%02x\n",
+		ret, ext, power);
+	if (!(ext & TCPC_EXTENDED_STATUS_VSAFE0V) ||
+	    (power & (TCPC_POWER_STATUS_UNINIT | TCPC_POWER_STATUS_VBUS_PRES |
+		      TCPC_POWER_STATUS_SINKING_VBUS)) ||
+	    ret > MAX_TCPCI_VSAFE0V_MAX_MV)
+		return -EBUSY;
+
+	return 0;
+}
+
+static int max_tcpci_external_off(struct max_tcpci_chip *chip)
+{
+	int ret;
+
+	if (!chip->vbus_enabled)
+		return 0;
+
+	ret = regulator_disable(chip->vbus_reg);
+	if (ret) {
+		chip->external_fault = true;
+		dev_err(chip->dev, "external OTG disable: %d\n", ret);
+		return ret;
+	}
+
+	chip->vbus_enabled = false;
+	dev_dbg(chip->dev, "external OTG off: %d mV\n", max_tcpci_vbus_mv(chip));
+	return 0;
+}
+
+static int max_tcpci_external_on(struct max_tcpci_chip *chip)
+{
+	int ret, mv;
+
+	if (chip->external_stopping || chip->external_fault)
+		return -EIO;
+	if (chip->vbus_enabled)
+		return 0;
+
+	ret = max_tcpci_external_safe0v(chip);
+	if (ret)
+		return ret;
+
+	ret = get_vbus_regulator_handle(chip);
+	if (ret)
+		return ret;
+
+	ret = regulator_enable(chip->vbus_reg);
+	if (ret)
+		goto fault;
+
+	chip->vbus_enabled = true;
+	ret = read_poll_timeout(max_tcpci_vbus_mv, mv,
+				mv < 0 || mv >= MAX_TCPCI_VSAFE5V_MIN_MV,
+				5000, 150000, false, chip);
+	if (mv < 0)
+		ret = mv;
+	else if (mv > MAX_TCPCI_VSAFE5V_MAX_MV)
+		ret = -ERANGE;
+
+	dev_dbg(chip->dev, "external OTG output: %d mV (%d)\n", mv, ret);
+	if (!ret)
+		return 0;
+
+	max_tcpci_external_off(chip);
+fault:
+	chip->external_fault = true;
+	dev_err(chip->dev, "external OTG source stopped: %d\n", ret);
+	return ret;
+}
+
 static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, bool source, bool sink)
 {
 	struct max_tcpci_chip *chip = tdata_to_max_tcpci(tdata);
@@ -308,6 +416,18 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 	if (source && sink) {
 		dev_err(chip->dev, "Both source and sink set\n");
 		return -EINVAL;
+	}
+
+	if (chip->external_vbus) {
+		guard(mutex)(&chip->external_lock);
+		ret = source ? max_tcpci_external_on(chip) :
+			       max_tcpci_external_off(chip);
+		if (ret)
+			return ret;
+		/* Queue TCPM's event only after measured vSafe5V. */
+		if (source && chip->port)
+			tcpm_sourcing_vbus(chip->port);
+		return 1;
 	}
 
 	/*
@@ -352,10 +472,10 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 		 */
 		schedule_work(&chip->sourcing_vbus_work);
 	} else if (chip->vbus_enabled) {
-		WRITE_ONCE(chip->vbus_enabled, false);
 		ret = regulator_disable(chip->vbus_reg);
 		if (ret < 0)
 			return ret;
+		WRITE_ONCE(chip->vbus_enabled, false);
 	}
 
 	return 1;
@@ -710,6 +830,17 @@ static int max_tcpci_ext_bst_set(struct gpio_chip *gc, unsigned int offset,
 				 int value)
 {
 	struct max_tcpci_chip *chip = gpiochip_get_data(gc);
+	int ret;
+
+	if (value && chip->external_vbus) {
+		ret = max_tcpci_external_safe0v(chip);
+		if (ret)
+			return ret;
+	}
+
+	if (chip->external_vbus)
+		return regmap_update_bits(chip->data.regmap, TCPC_VENDOR_EXTBST_CTRL,
+					  EXT_BST_EN, value ? EXT_BST_EN : 0);
 
 	return max_tcpci_write8(chip, TCPC_VENDOR_EXTBST_CTRL,
 				value ? EXT_BST_EN : 0);
@@ -797,6 +928,11 @@ static int max_tcpci_probe(struct i2c_client *client)
 				     "Regmap init failed\n");
 
 	chip->dev = &client->dev;
+	chip->external_vbus = device_property_read_bool(chip->dev,
+							 "maxim,external-vbus");
+	ret = devm_mutex_init(chip->dev, &chip->external_lock);
+	if (ret)
+		return ret;
 	i2c_set_clientdata(client, chip);
 
 	ret = max_tcpci_read8(chip, TCPC_POWER_STATUS, &power_status);
@@ -878,6 +1014,18 @@ static int max_tcpci_probe(struct i2c_client *client)
 	return 0;
 }
 
+static void max_tcpci_stop_external(struct i2c_client *client)
+{
+	struct max_tcpci_chip *chip = i2c_get_clientdata(client);
+
+	if (!chip->external_vbus)
+		return;
+
+	guard(mutex)(&chip->external_lock);
+	chip->external_stopping = true;
+	max_tcpci_external_off(chip);
+}
+
 #ifdef CONFIG_PM_SLEEP
 static int max_tcpci_resume(struct device *dev)
 {
@@ -924,6 +1072,8 @@ static struct i2c_driver max_tcpci_i2c_driver = {
 		.pm = &max_tcpci_pm_ops,
 	},
 	.probe = max_tcpci_probe,
+	.remove = max_tcpci_stop_external,
+	.shutdown = max_tcpci_stop_external,
 	.id_table = max_tcpci_id,
 };
 module_i2c_driver(max_tcpci_i2c_driver);
