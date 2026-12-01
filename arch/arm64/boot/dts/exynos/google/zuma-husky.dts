@@ -503,9 +503,13 @@
 	};
 
 	/* Keep power sink-only until the external VBUS boost is supported. */
-	usb-typec@25 {
+	husky_tcpc: usb-typec@25 {
 		compatible = "maxim,max77759-tcpci", "maxim,max33359";
 		reg = <0x25>;
+		maxim,external-vbus;
+		vbus-supply = <&husky_vbus>;
+		gpio-controller;
+		#gpio-cells = <2>;
 		interrupts-extended = <&gpa8 3 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&typec_int>;
 		pinctrl-names = "default";
@@ -550,7 +554,18 @@
 		#interrupt-cells = <2>;
 		monitored-battery = <&battery>;
 
-		gpio {
+		otg-boost-gpios = <&husky_max77759_gpio 0 GPIO_ACTIVE_HIGH>;
+		otg-input-ovp-gpios = <&husky_max77759_gpio 1 GPIO_ACTIVE_LOW>;
+		otg-load-switch-gpios = <&husky_tcpc 0 GPIO_ACTIVE_HIGH>;
+		otg-boost-mode-gpios = <&husky_s2mpg14_gpio 4 GPIO_ACTIVE_HIGH>;
+
+		husky_vbus: external-otg-regulator {
+			regulator-name = "husky-vbus";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <5000000>;
+		};
+
+		husky_max77759_gpio: gpio {
 			compatible = "maxim,max77759-gpio";
 			gpio-controller;
 			#gpio-cells = <2>;
@@ -869,7 +884,7 @@
 		interrupts = <0 IRQ_TYPE_LEVEL_HIGH>;
 		wakeup-source;
 
-		gpio {
+		husky_s2mpg14_gpio: gpio {
 			compatible = "samsung,s2mpg14-gpio";
 			gpio-controller;
 			#gpio-cells = <2>;
