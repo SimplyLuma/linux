@@ -840,6 +840,11 @@ static int usf_register_sensor(struct usf_iio *usf, u32 handle,
 	usf_set_scale(s, map, res_bits);
 
 	indio->name = map->iio_name;
+	if (map->channels == usf_magn_channels) {
+		indio->label = devm_kstrdup(usf->dev, name, GFP_KERNEL);
+		if (!indio->label)
+			return -ENOMEM;
+	}
 	indio->info = &usf_iio_info;
 	indio->modes = INDIO_DIRECT_MODE;
 	indio->channels = map->channels;
