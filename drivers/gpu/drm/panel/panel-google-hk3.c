@@ -288,6 +288,14 @@ static int hk3_enable(struct drm_panel *panel)
 
 	/* WRCTRLD: brightness control on */
 	hk3_cmd(dsi, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
+	/*
+	 * The reset left the DDIC at its own default brightness. Load the
+	 * current level before display-on; drm_panel only restores it through
+	 * backlight_enable() after this returns, which shows a bright frame.
+	 */
+	if (ctx->panel.backlight)
+		mipi_dsi_dcs_set_display_brightness_large(dsi,
+				ctx->panel.backlight->props.brightness);
 
 	/* hk3_display_on_cmds (DVT1+: Vreg 7.1 V) */
 	msleep(20);
