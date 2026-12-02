@@ -375,6 +375,16 @@ enum {
 	 */
 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
 
+	/* When this quirk is set, the controller's Extended Advertising
+	 * feature bit is ignored and the legacy advertising commands are
+	 * used. This is required for controllers whose extended advertising
+	 * set commands work but which then refuse the legacy scan commands
+	 * with Command Disallowed, as the core specification permits.
+	 *
+	 * This quirk must be set before hci_register_dev is called.
+	 */
+	HCI_QUIRK_BROKEN_EXT_ADV,
+
 	__HCI_NUM_QUIRKS,
 };
 
