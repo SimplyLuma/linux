@@ -809,6 +809,17 @@ static int aoc_bt_probe(struct platform_device *pdev)
 	hdev->setup = aoc_bt_setup;
 	/* Every close cuts power, and with it the patchram. */
 	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+	/*
+	 * The BCM4398D0 behind AoC accepts the LE extended scan commands but
+	 * never delivers an extended advertising report, while a legacy scan
+	 * with the same parameters reports every nearby advertiser. Once any
+	 * extended advertising or initiating command has been sent it refuses
+	 * the legacy ones (Command Disallowed), so stay on legacy LE commands
+	 * throughout.
+	 */
+	hci_set_quirk(hdev, HCI_QUIRK_BROKEN_EXT_SCAN);
+	hci_set_quirk(hdev, HCI_QUIRK_BROKEN_EXT_ADV);
+	hci_set_quirk(hdev, HCI_QUIRK_BROKEN_EXT_CREATE_CONN);
 	hdev->set_bdaddr = btbcm_set_bdaddr;
 	/*
 	 * The provisioned address, when the boot code imported one into
