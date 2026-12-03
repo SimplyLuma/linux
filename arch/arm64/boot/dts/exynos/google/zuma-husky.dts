@@ -1188,6 +1188,15 @@
 	};
 };
 
+/* The lowest MIF and INT rates serve s2idle, AoC and Wi-Fi wakeups included. */
+&bus_int {
+	samsung,s2idle-min-opp;
+};
+
+&bus_mif {
+	samsung,s2idle-min-opp;
+};
+
 /*
  * MIF below 1014 MHz saves no measurable power here (quiet idle memory
  * rails 233 mW with a 1014 MHz floor, 237 mW with 421 MHz), halves the
