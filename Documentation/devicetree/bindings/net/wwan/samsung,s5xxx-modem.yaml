@@ -50,8 +50,10 @@ properties:
 
   samsung,doorbell-addr:
     $ref: /schemas/types.yaml#/definitions/uint32
-    description: PCI bus address programmed into the endpoint's BAR0; the
-      doorbell register decodes there in both boot phases.
+    description: PCI bus address of the doorbell register as the vendor
+      firmware programs it into the endpoint's BAR0. The BAR aligns it down
+      to its own size and the doorbell is at the remainder, an offset the
+      driver keeps when it places BAR0 elsewhere.
 
   cp2ap-wakeup-gpios:
     maxItems: 1
