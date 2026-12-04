@@ -961,6 +961,20 @@ static const struct sdw_slave_ops wcd9370_slave_ops = {
 	.interrupt_callback = wcd9370_interrupt_callback,
 };
 
+static void wcd9370_add_component(struct work_struct *work)
+{
+	struct wcd937x_sdw_priv *wcd = container_of(work, struct wcd937x_sdw_priv,
+					    add_work);
+	struct device *dev = &wcd->sdev->dev;
+	int ret;
+
+	ret = component_add(dev, &wcd_sdw_component_ops);
+	if (ret)
+		dev_err(dev, "Failed to add component: %d\n", ret);
+	else
+		wcd->added = true;
+}
+
 static int wcd9370_probe(struct sdw_slave *pdev,
 			 const struct sdw_device_id *id)
 {
@@ -1046,12 +1060,17 @@ static int wcd9370_probe(struct sdw_slave *pdev,
 	}
 
 
-	ret = component_add(dev, &wcd_sdw_component_ops);
-	if (ret)
-		return ret;
-
 	/* Set suspended until aggregate device is bind */
 	pm_runtime_set_suspended(dev);
+
+	/*
+	 * The last component added binds the codec, and its probe waits for
+	 * the TX device to be initialised. The bus initialises a device only
+	 * after its probe() has returned, so adding the TX component from
+	 * here stalled the codec for its whole timeout and the card failed.
+	 */
+	INIT_WORK(&wcd->add_work, wcd9370_add_component);
+	schedule_work(&wcd->add_work);
 
 	return 0;
 }
@@ -1059,8 +1078,11 @@ static int wcd9370_probe(struct sdw_slave *pdev,
 static void wcd9370_remove(struct sdw_slave *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct wcd937x_sdw_priv *wcd = dev_get_drvdata(dev);
 
-	component_del(dev, &wcd_sdw_component_ops);
+	cancel_work_sync(&wcd->add_work);
+	if (wcd->added)
+		component_del(dev, &wcd_sdw_component_ops);
 }
 
 static const struct sdw_device_id wcd9370_slave_id[] = {

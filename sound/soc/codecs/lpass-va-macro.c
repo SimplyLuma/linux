@@ -228,6 +228,7 @@ struct va_macro {
 	u8 dmic_2_3_clk_div;
 	u8 dmic_4_5_clk_div;
 	u8 dmic_6_7_clk_div;
+	bool clk_failed;
 };
 
 #define to_va_macro(_hw) container_of(_hw, struct va_macro, hw)
@@ -1718,6 +1719,13 @@ static int va_macro_runtime_suspend(struct device *dev)
 	struct va_macro *va = dev_get_drvdata(dev);
 
 	regcache_cache_only(va->regmap, true);
+
+	if (va->clk_failed) {
+		/* clocks were never enabled, do not latch runtime_error */
+		va->clk_failed = false;
+		return 0;
+	}
+
 	regcache_mark_dirty(va->regmap);
 
 	if (va->has_npl_clk)
@@ -1734,23 +1742,34 @@ static int va_macro_runtime_resume(struct device *dev)
 	int ret;
 
 	ret = clk_prepare_enable(va->mclk);
-	if (ret) {
-		dev_err(va->dev, "unable to prepare mclk\n");
-		return ret;
-	}
+	if (ret)
+		goto err_stay_cache_only;
 
 	if (va->has_npl_clk) {
 		ret = clk_prepare_enable(va->npl);
 		if (ret) {
 			clk_disable_unprepare(va->mclk);
-			dev_err(va->dev, "unable to prepare npl\n");
-			return ret;
+			goto err_stay_cache_only;
 		}
 	}
+
+	va->clk_failed = false;
 
 	regcache_cache_only(va->regmap, false);
 	regcache_sync(va->regmap);
 
+	return 0;
+
+err_stay_cache_only:
+	/*
+	 * The LPASS clocks need the ADSP. Returning the error would
+	 * latch runtime_error and break every consumer until reboot.
+	 * Stay cache-only and retry when the DSP is back.
+	 */
+	dev_err(dev, "clk prepare failed (%d), staying cache-only", ret);
+	regcache_cache_only(va->regmap, true);
+	regcache_mark_dirty(va->regmap);
+	va->clk_failed = true;
 	return 0;
 }
 

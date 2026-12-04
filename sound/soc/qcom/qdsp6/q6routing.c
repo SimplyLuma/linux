@@ -380,6 +380,7 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	}
 
 	pdata = &routing_data->port_data[session->port_id];
+	dev_err(routing_data->dev, "DBG stream_open fe=%d sid=%d port=%d ch=%d rate=%d bps=%d\n", fedai_id, stream_id, session->port_id, pdata->channels, pdata->sample_rate, pdata->bits_per_sample);
 
 	mutex_lock(&routing_data->lock);
 	session->fedai_id = fedai_id;
@@ -1073,6 +1074,7 @@ static int routing_hw_params(struct snd_soc_component *component,
 	mutex_lock(&data->lock);
 
 	session->path_type = path_type;
+	dev_err(component->dev, "DBG rthw be_id=%d dir=%d ch=%d rate=%d\n", be_id, substream->stream, params_channels(params), params_rate(params));
 	session->sample_rate = params_rate(params);
 	session->channels = params_channels(params);
 
@@ -1082,6 +1084,9 @@ static int routing_hw_params(struct snd_soc_component *component,
 		break;
 	case SNDRV_PCM_FORMAT_S24_LE:
 			session->bits_per_sample = 24;
+		break;
+	case SNDRV_PCM_FORMAT_S32_LE:
+			session->bits_per_sample = 32;
 		break;
 	default:
 		break;

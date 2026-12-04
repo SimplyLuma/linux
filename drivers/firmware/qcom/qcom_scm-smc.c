@@ -27,6 +27,7 @@ struct arm_smccc_args {
 #define CREATE_TRACE_POINTS
 #include "qcom_scm_trace.h"
 
+
 static DEFINE_MUTEX(qcom_scm_lock);
 
 #define QCOM_SCM_EBUSY_WAIT_MS 30
@@ -54,7 +55,6 @@ static void __scm_smc_do_quirk(const struct arm_smccc_args *smc,
 
 		if (res->a0 == QCOM_SCM_INTERRUPTED)
 			a0 = res->a0;
-
 	} while (res->a0 == QCOM_SCM_INTERRUPTED);
 }
 
@@ -203,10 +203,8 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 				args[i] = cpu_to_le64(desc->args[i +
 						      SCM_SMC_FIRST_EXT_IDX]);
 		}
-
 		smc.args[SCM_SMC_LAST_REG_IDX] = qcom_tzmem_to_phys(args_virt);
 	}
-
 	ret = __scm_smc_do(dev, &smc, &smc_res, atomic);
 
 	trace_scm_smc_done(ret, smc.args[0], &smc_res);

@@ -129,7 +129,12 @@ static int a6xx_hfi_wait_for_msg_interrupt(struct a6xx_gmu *gmu, u32 id, u32 seq
 		 * pending faults from the GPU and we are taking a devcoredump.
 		 * Wait until the MMU is resumed and try again.
 		 */
-		wait_for_completion(&a6xx_gpu->base.fault_coredump_done);
+		if (!wait_for_completion_timeout(&a6xx_gpu->base.fault_coredump_done,
+				msecs_to_jiffies(1000))) {
+			DRM_DEV_ERROR(gmu->dev,
+				"HFI wait timed out waiting for coredump\n");
+			break;
+		}
 	} while (true);
 
 	if (ret) {
