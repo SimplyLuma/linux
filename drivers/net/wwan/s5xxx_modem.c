@@ -554,7 +554,9 @@ struct s5xxx_modem {
 	resource_size_t		pktproc_size;
 	void __iomem		*pktproc;
 
-	u32			db_bus_addr;
+	u32			db_dt_addr;	/* samsung,doorbell-addr */
+	u32			db_bus_addr;	/* where it decodes now */
+	void __iomem		*db_win;	/* BAR0's 1M window */
 	void __iomem		*doorbell;
 
 	const struct firmware	*pbl;
@@ -709,38 +711,54 @@ static const char *s5xxx_fw_path(struct s5xxx_modem *sm, char *buf,
 /*
  * Program the doorbell BAR and read it back, like downstream does (it
  * computes the doorbell offset from what actually landed, and its restore
- * path runs a "BAR0 value correction" rewrite).  The ROM-phase BAR is 1M
- * so the hardware aligns the programmed address down; any base that still
- * decodes the doorbell bus address is fine.
+ * path runs a "BAR0 value correction" rewrite).
+ *
+ * The doorbell is not always at the base of BAR0.  The stock zuma address,
+ * 0x14e60000, is programmed into BAR0 as it is; the BAR aligns it down to
+ * its own size, and the doorbell is at the remainder: BAR0 + 0x60000 for the
+ * 1M BAR the mask ROM exposes, BAR0 + 0 for a 64K BAR.  So program the DT
+ * address first, take the offset from what the BAR kept, and keep that
+ * offset when the BAR moves to the AOC-visible layout below.
  */
 static int s5xxx_program_doorbell_bar(struct s5xxx_modem *sm)
 {
-	u32 val = 0, base;
+	u32 val = 0, base, off;
 	int try;
 
 	for (try = 0; try < 10; try++) {
+		pci_write_config_dword(sm->pdev, PCI_BASE_ADDRESS_0,
+				       sm->db_dt_addr);
+		pci_write_config_dword(sm->pdev, PCI_BASE_ADDRESS_1, 0);
+		pci_read_config_dword(sm->pdev, PCI_BASE_ADDRESS_0, &val);
+		base = val & PCI_BASE_ADDRESS_MEM_MASK;
+		if (!base || base > sm->db_dt_addr ||
+		    sm->db_dt_addr - base >= SZ_1M) {
+			udelay(100);
+			continue;
+		}
+		off = sm->db_dt_addr - base;
+
 		pci_write_config_dword(sm->pdev, PCI_BASE_ADDRESS_0,
 				       S5XXX_CP_BAR0_BUS);
 		pci_write_config_dword(sm->pdev, PCI_BASE_ADDRESS_1, 0);
 		pci_read_config_dword(sm->pdev, PCI_BASE_ADDRESS_0, &val);
 		base = val & PCI_BASE_ADDRESS_MEM_MASK;
-		if (base && base <= S5XXX_CP_BAR0_BUS &&
-		    S5XXX_CP_BAR0_BUS - base < SZ_1M) {
+		if (base && base + off >= S5XXX_CP_BAR0_BUS &&
+		    base + off - S5XXX_CP_BAR0_BUS < SZ_1M) {
 			if (try)
 				dev_warn(sm->dev,
 					 "doorbell BAR stuck after %d retries (%#x)\n",
 					 try, val);
-			/*
-			 * The doorbell sits at the base of this BAR, so it
-			 * moves with it; the DT address named the same page
-			 * in the CP's own space.
-			 */
-			if (sm->db_bus_addr != base) {
+			/* The doorbell moves with the BAR, at its offset. */
+			if (sm->db_bus_addr != base + off) {
 				dev_info(sm->dev,
-					 "doorbell bus address %#x -> %#x (AOC-visible BAR layout)\n",
-					 sm->db_bus_addr, base);
-				sm->db_bus_addr = base;
+					 "doorbell bus address %#x -> %#x (AOC-visible BAR layout, BAR0 + %#x)\n",
+					 sm->db_dt_addr, base + off, off);
+				sm->db_bus_addr = base + off;
 			}
+			if (sm->db_win)
+				sm->doorbell = sm->db_win + base + off -
+					       S5XXX_CP_BAR0_BUS;
 
 			/*
 			 * BAR2 is the window the AOC reads CallInfo through.
@@ -3237,17 +3255,23 @@ static int s5xxx_setup_doorbell(struct s5xxx_modem *sm)
 	if (ret)
 		return ret;
 
-	region.start = sm->db_bus_addr;
-	region.end = sm->db_bus_addr + SZ_4K - 1;
+	/*
+	 * Map all of BAR0's window: the doorbell's offset in it depends on
+	 * the BAR's size (see s5xxx_program_doorbell_bar()), which may differ
+	 * between the boot phases.
+	 */
+	region.start = S5XXX_CP_BAR0_BUS;
+	region.end = S5XXX_CP_BAR0_BUS + SZ_1M - 1;
 	pcibios_bus_to_resource(sm->pdev->bus, &res, &region);
 	if (!res.start)
 		return dev_err_probe(sm->dev, -EINVAL,
-				     "doorbell bus address %#x maps to no CPU window\n",
-				     sm->db_bus_addr);
+				     "doorbell BAR %#x maps to no CPU window\n",
+				     S5XXX_CP_BAR0_BUS);
 
-	sm->doorbell = devm_ioremap(sm->dev, res.start, SZ_4K);
-	if (!sm->doorbell)
+	sm->db_win = devm_ioremap(sm->dev, res.start, SZ_1M);
+	if (!sm->db_win)
 		return -ENOMEM;
+	sm->doorbell = sm->db_win + sm->db_bus_addr - S5XXX_CP_BAR0_BUS;
 
 	dev_info(sm->dev, "doorbell at bus %#x, cpu %pR\n", sm->db_bus_addr,
 		 &res);
@@ -4534,11 +4558,12 @@ static int s5xxx_probe(struct platform_device *pdev)
 	}
 
 	ret = of_property_read_u32(dev->of_node, "samsung,doorbell-addr",
-				   &sm->db_bus_addr);
+				   &sm->db_dt_addr);
 	if (ret) {
 		dev_err_probe(dev, ret, "missing samsung,doorbell-addr\n");
 		goto err_rc;
 	}
+	sm->db_bus_addr = sm->db_dt_addr;
 
 	sm->cp2ap_wakeup = devm_gpiod_get(dev, "cp2ap-wakeup", GPIOD_IN);
 	if (IS_ERR(sm->cp2ap_wakeup)) {
