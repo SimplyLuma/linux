@@ -423,6 +423,9 @@ find_submit(struct msm_ringbuffer *ring, uint32_t fence)
 	struct msm_gem_submit *submit;
 	unsigned long flags;
 
+	if (!ring)
+		return NULL;
+
 	spin_lock_irqsave(&ring->submit_lock, flags);
 	list_for_each_entry(submit, &ring->submits, node) {
 		if (submit->seqno == fence) {
@@ -436,6 +439,7 @@ find_submit(struct msm_ringbuffer *ring, uint32_t fence)
 }
 
 static void retire_submits(struct msm_gpu *gpu);
+
 
 static void get_comm_cmdline(struct msm_gem_submit *submit, char **comm, char **cmd)
 {
@@ -472,10 +476,19 @@ static void recover_worker(struct kthread_work *work)
 	unsigned int noreclaim_flag;
 	struct task_struct *task;
 	int i;
+	int ret;
 
 	mutex_lock(&gpu->lock);
 
 	DRM_DEV_ERROR(dev->dev, "%s: hangcheck recover!\n", gpu->name);
+
+	/* bcm rec-noring: fault before the first hw_init completes means
+	 * cur_ring is NULL (a6xx sets it in hw_init). Recovery is not
+	 * meaningful yet and touching cur_ring would oops while holding
+	 * gpu->lock, wedging every future GPU user. Skip instead. */
+	if (!cur_ring) {
+		goto out_unlock;
+	}
 
 	submit = find_submit(cur_ring, cur_ring->memptrs->fence + 1);
 
@@ -526,8 +539,12 @@ static void recover_worker(struct kthread_work *work)
 	}
 
 	/* Record the crash state */
-	pm_runtime_get_sync(&gpu->pdev->dev);
-	msm_gpu_crashstate_capture(gpu, submit, NULL, comm, cmd);
+	ret = pm_runtime_get_sync(&gpu->pdev->dev);
+	if (ret >= 0)
+		msm_gpu_crashstate_capture(gpu, submit, NULL, comm, cmd);
+	else
+		DRM_DEV_ERROR(dev->dev,
+			"crashstate capture skipped: resume failed %d\n", ret);
 
 	memalloc_noreclaim_restore(noreclaim_flag);
 
@@ -562,6 +579,15 @@ static void recover_worker(struct kthread_work *work)
 	retire_submits(gpu);
 
 	/*
+	 * If the GPU is powered down (its resume failed during
+	 * recovery) programming the ringbuffer registers would wedge
+	 * the SoC: leave the remaining submits to time out.
+	 */
+	if (!pm_runtime_active(&gpu->pdev->dev)) {
+		DRM_DEV_ERROR(dev->dev, "replay skipped: gpu not active\n");
+	} else {
+
+	/*
 	 * Replay all remaining submits starting with highest priority
 	 * ring
 	 */
@@ -581,6 +607,7 @@ static void recover_worker(struct kthread_work *work)
 		}
 		spin_unlock_irqrestore(&ring->submit_lock, flags);
 	}
+	}
 
 	pm_runtime_put(&gpu->pdev->dev);
 
@@ -598,6 +625,11 @@ void msm_gpu_fault_crashstate_capture(struct msm_gpu *gpu, struct msm_gpu_fault_
 	unsigned int noreclaim_flag;
 
 	mutex_lock(&gpu->lock);
+
+	/* bcm cap-noring: same pre-init guard as recover_worker */
+	if (!cur_ring) {
+		goto resume_smmu;
+	}
 
 	submit = find_submit(cur_ring, cur_ring->memptrs->fence + 1);
 	if (submit && submit->fault_dumped)
@@ -794,12 +826,39 @@ void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned long flags;
+	int ret;
 
 	WARN_ON(!mutex_is_locked(&gpu->lock));
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
+	/*
+	 * Serialize against a6xx_recover(): taking the rpm ref while recovery is
+	 * trying to power the GPU off would resurrect the device mid-window and
+	 * prevent the CX GDSC from ever collapsing.
+	 */
+	mutex_lock(&gpu->active_lock);
+	ret = pm_runtime_get_sync(&gpu->pdev->dev);
+	if (ret >= 0)
+		msm_gpu_hw_init(gpu);
+	mutex_unlock(&gpu->active_lock);
 
-	msm_gpu_hw_init(gpu);
+	/*
+	 * If the resume failed the GMU/GPU are powered down and
+	 * programming the ringbuffer would wedge the SoC.  Drop the
+	 * submit: the fence stays unsignaled, userspace times out.
+	 */
+	if (ret < 0) {
+		pm_runtime_put_noidle(&gpu->pdev->dev);
+		DRM_DEV_ERROR(&gpu->pdev->dev,
+			"submit: gpu resume failed %d, submit dropped\n", ret);
+		/*
+		 * Signal the fence with an error so that the drm_sched job
+		 * (and the buffers it references) are freed: an unsignaled
+		 * fence would leak memory for every dropped submit.
+		 */
+		dma_fence_set_error(submit->hw_fence, -ENODEV);
+		dma_fence_signal(submit->hw_fence);
+		return;
+	}
 
 	submit->seqno = submit->hw_fence->seqno;
 

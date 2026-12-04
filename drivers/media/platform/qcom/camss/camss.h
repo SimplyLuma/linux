@@ -84,6 +84,7 @@ enum camss_version {
 	CAMSS_2290,
 	CAMSS_6150,
 	CAMSS_6350,
+	CAMSS_7180,
 	CAMSS_7280,
 	CAMSS_8x16,
 	CAMSS_8x39,
@@ -177,6 +178,7 @@ int camss_vfe_get(struct camss *camss, int id);
 void camss_vfe_put(struct camss *camss, int id);
 void camss_delete(struct camss *camss);
 void camss_buf_done(struct camss *camss, int hw_id, int port_id);
+void vfe_evt_touch(void);
 void camss_reg_update(struct camss *camss, int hw_id,
 		      int port_id, bool is_clear);
 

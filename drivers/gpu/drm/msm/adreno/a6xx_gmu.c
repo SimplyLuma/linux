@@ -5,6 +5,7 @@
 #include <linux/clk.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/interconnect.h>
+#include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
@@ -27,6 +28,7 @@ static void a6xx_gmu_fault(struct a6xx_gmu *gmu)
 
 	/* FIXME: add a banner here */
 	gmu->hung = true;
+	gmu->fw_faulted = true;
 
 	/* Turn off the hangcheck timer while we are resetting */
 	timer_delete(&gpu->hangcheck_timer);
@@ -218,6 +220,10 @@ void a6xx_gmu_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp,
 	if (suspended)
 		return;
 
+	if (gmu->fw_faulted) {
+		return;
+	}
+
 	if (!gmu->legacy) {
 		a6xx_hfi_set_freq(gmu, perf_index, bw_index);
 		/* With Bandwidth voting, we now vote for all resources, so skip OPP set */
@@ -294,6 +300,7 @@ static int a6xx_gmu_start(struct a6xx_gmu *gmu)
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
 	u32 mask, reset_val, val;
 	int ret;
+
 
 	val = gmu_read(gmu, REG_A6XX_GMU_CM3_DTCM_START + 0xff8);
 	if (val <= 0x20010004) {
@@ -421,6 +428,15 @@ int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 		}
 	}
 
+	/*
+	 * A wedged CM3 (fw fault / watchdog bite) can stall the SoC
+	 * bus on the first MMIO read of the ack poll below.  Refuse to
+	 * touch the GMU until a restart has fully succeeded.
+	 */
+	if (gmu->fw_faulted) {
+		return -ETIMEDOUT;
+	}
+
 	/* Trigger the equested OOB operation */
 	gmu_write(gmu, REG_A6XX_GMU_HOST2GMU_INTR_SET, 1 << request);
 
@@ -439,7 +455,13 @@ int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 		 * pending faults from the GPU and we are taking a devcoredump.
 		 * Wait until the MMU is resumed and try again.
 		 */
-		wait_for_completion(&a6xx_gpu->base.fault_coredump_done);
+		if (!wait_for_completion_timeout(&a6xx_gpu->base.fault_coredump_done,
+				msecs_to_jiffies(1000))) {
+			DRM_DEV_ERROR(gmu->dev,
+				"OOB wait timed out waiting for coredump, state=%d\n",
+				state);
+			break;
+		}
 	} while (true);
 
 	if (ret)
@@ -486,6 +508,9 @@ int a6xx_sptprac_enable(struct a6xx_gmu *gmu)
 
 	WARN_ON(!gmu->legacy);
 
+	if (gmu->no_sptprac)
+		return 0;
+
 	/* Nothing to do if GMU does the power management */
 	if (gmu->idle_level > GMU_IDLE_STATE_ACTIVE)
 		return 0;
@@ -512,23 +537,35 @@ void a6xx_sptprac_disable(struct a6xx_gmu *gmu)
 	if (!gmu->legacy)
 		return;
 
+	if (gmu->no_sptprac) {
+		return;
+	}
+
+	gmu->sptprac_off_fail = false;
+
 	/* Make sure retention is on */
 	gmu_rmw(gmu, REG_A6XX_GPU_CC_GX_GDSCR, 0, (1 << 11));
 
 	gmu_write(gmu, REG_A6XX_GMU_GX_SPTPRAC_POWER_CONTROL, 0x778001);
 
+	/* GDSC transitions can take well over the old 10ms budget under load;
+	 * a premature failure leaves SPTP half-off (0xa8: GDSC_ON + GX_CLK_OFF),
+	 * which faults the CM3 in the following BOOT_SLUMBER handshake. */
 	ret = gmu_poll_timeout(gmu, REG_A6XX_GMU_SPTPRAC_PWR_CLK_STATUS, val,
-		(val & 0x04), 100, 10000);
+		(val & 0x04), 100, 1000000);
 
-	if (ret)
+	if (ret) {
 		DRM_DEV_ERROR(gmu->dev, "failed to power off SPTPRAC: 0x%x\n",
 			gmu_read(gmu, REG_A6XX_GMU_SPTPRAC_PWR_CLK_STATUS));
+		gmu->sptprac_off_fail = true;
+	}
 }
 
 /* Let the GMU know we are starting a boot sequence */
 static int a6xx_gmu_gfx_rail_on(struct a6xx_gmu *gmu)
 {
 	u32 vote;
+	int ret;
 
 	/* Let the GMU know we are getting ready for boot */
 	gmu_write(gmu, REG_A6XX_GMU_BOOT_SLUMBER_OPTION, 0);
@@ -540,7 +577,8 @@ static int a6xx_gmu_gfx_rail_on(struct a6xx_gmu *gmu)
 	gmu_write(gmu, REG_A6XX_GMU_MX_VOTE_IDX, (vote >> 8) & 0xff);
 
 	/* Let the GMU know the boot sequence has started */
-	return a6xx_gmu_set_oob(gmu, GMU_OOB_BOOT_SLUMBER);
+	ret = a6xx_gmu_set_oob(gmu, GMU_OOB_BOOT_SLUMBER);
+	return ret;
 }
 
 static void a6xx_gemnoc_workaround(struct a6xx_gmu *gmu)
@@ -556,7 +594,10 @@ static void a6xx_gemnoc_workaround(struct a6xx_gmu *gmu)
 	if (adreno_is_a8xx(adreno_gpu))
 		gmu_write(gmu, REG_A8XX_GPU_GMU_CX_GMU_CX_FALNEXT_INTF, BIT(0));
 	else if (adreno_is_a7xx(adreno_gpu) || (adreno_is_a621(adreno_gpu) ||
-				adreno_is_7c3(adreno_gpu)))
+				adreno_is_7c3(adreno_gpu)) ||
+				/* sm7125 (sdmmagpie) has a GEMNoC too: without this Qactive vote
+				 * its collapse can leave CX_GDSC stuck on after a GPU fault */
+				adreno_is_a618(adreno_gpu))
 		gmu_write(gmu, REG_A6XX_GPU_GMU_CX_GMU_CX_FALNEXT_INTF, BIT(0));
 }
 
@@ -566,6 +607,7 @@ static int a6xx_gmu_notify_slumber(struct a6xx_gmu *gmu)
 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
 	int ret;
+
 
 	/* Disable the power counter so the GMU isn't busy */
 	if (adreno_is_a8xx(adreno_gpu))
@@ -598,6 +640,14 @@ static int a6xx_gmu_notify_slumber(struct a6xx_gmu *gmu)
 	}
 
 out:
+	/* Idle slumber fault (sm7125 legacy): the CM3 died inside the
+	 * BOOT_SLUMBER handshake while the GPU was idle. The stop path
+	 * force-powers-off anyway and a fresh GMU boot on the next
+	 * resume recovers; pm_suspend clears fw_faulted after stop. */
+	if (gmu->fw_faulted) {
+		gmu->slum_fault = true;
+		ret = 0;
+		}
 	/* Put fence into allow mode */
 	gmu_write(gmu, REG_A6XX_GMU_AO_AHB_FENCE_CTRL, 0);
 	a6xx_gemnoc_workaround(gmu);
@@ -1124,6 +1174,11 @@ static void a6xx_gmu_force_off(struct a6xx_gmu *gmu)
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
 	struct msm_gpu *gpu = &adreno_gpu->base;
 
+
+	/* sm7125: Qactive vote first, before any power-down step (see
+	 * a6xx_gmu_shutdown) */
+	a6xx_gemnoc_workaround(gmu);
+
 	/*
 	 * Turn off keep alive that might have been enabled by the hang
 	 * interrupt
@@ -1143,6 +1198,7 @@ static void a6xx_gmu_force_off(struct a6xx_gmu *gmu)
 	a6xx_sptprac_disable(gmu);
 
 	a6xx_gemnoc_workaround(gmu);
+	
 
 	/* Make sure there are no outstanding RPMh votes */
 	a6xx_gmu_rpmh_off(gmu);
@@ -1157,10 +1213,17 @@ static void a6xx_gmu_force_off(struct a6xx_gmu *gmu)
 	/* Halt the gmu cm3 core */
 	gmu_write(gmu, REG_A6XX_GMU_CM3_SYSRESET, 1);
 
-	adreno_gpu->funcs->bus_halt(adreno_gpu, true);
+	/*
+	 * If the CM3 wedged mid-slumber the AHB is halted: further
+	 * GPU/GMU register access (bus halt, sw reset) would stall
+	 * the SoC.  The power domains get collapsed anyway.
+	 */
+	if (!gmu->fw_faulted) {
+		adreno_gpu->funcs->bus_halt(adreno_gpu, true);
 
-	/* Reset GPU core blocks */
-	a6xx_gpu_sw_reset(gpu, true);
+		/* Reset GPU core blocks */
+		a6xx_gpu_sw_reset(gpu, true);
+}
 
 	a6xx_rpmh_stop(gmu);
 }
@@ -1308,8 +1371,18 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
 	int status, ret;
 
+
 	if (WARN(!gmu->initialized, "The GMU is not set up yet\n"))
 		return -EINVAL;
+
+	/*
+	 * If the CM3 is wedged (firmware fault), restart attempts fail
+	 * and their cleanup touches powered-down domains, wedging the
+	 * SoC.  Fail fast: the GPU stays hung until the next reboot.
+	 */
+	if (gmu->fw_faulted) {
+		return -ETIMEDOUT;
+	}
 
 	gmu->hung = false;
 
@@ -1372,6 +1445,9 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_MASK, ~A6XX_HFI_IRQ_MASK);
 	enable_irq(gmu->hfi_irq);
 
+	/* Boot fully succeeded: the CM3 is healthy */
+	gmu->fw_faulted = false;
+
 	/* Set the GPU to the current freq */
 	a6xx_gmu_set_initial_freq(gpu, gmu);
 
@@ -1413,6 +1489,7 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
 	u32 val;
 	int ret;
 
+
 	/*
 	 * GMU firmware's internal power state gets messed up if we send "prepare_slumber" hfi when
 	 * oob_gpu handshake wasn't done after the last wake up. So do a dummy handshake here when
@@ -1424,6 +1501,11 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
 
 		a6xx_gmu_clear_oob(&a6xx_gpu->gmu, GMU_OOB_GPU_SET);
 	}
+
+	/* sm7125: assert the GEMNoC Qactive vote BEFORE any power-down step.
+	 * A GEMNoC collapse mid-power-down leaves the sequence half-executed
+	 * (SPTPRAC GDSC stuck on) and faults the CM3 in the slumber handshake. */
+	a6xx_gemnoc_workaround(gmu);
 
 	if (test_and_clear_bit(GMU_STATUS_OOB_PERF_SET, &gmu->status))
 		a6xx_gmu_clear_oob(gmu, GMU_OOB_PERFCOUNTER_SET);
@@ -1445,6 +1527,8 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
 		REG_A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS, val,
 		!(val & A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS_GPUBUSYIGNAHB),
 		100, 10000);
+	if (ret)
+		gmu->cx_busy_stuck = true;
 
 	/*
 	 * Let the user know we failed to slumber but don't worry too
@@ -1494,7 +1578,14 @@ int a6xx_gmu_stop(struct a6xx_gpu *a6xx_gpu)
 		a6xx_gmu_force_off(gmu);
 	else
 		a6xx_gmu_shutdown(gmu);
-
+	if (gmu->cx_busy_stuck) {
+		/* sm7125: the GPU wedged mid-power-down (CX busy stuck).
+		 * Forcing GX/GDSC/clk off from here triggers a NoC
+		 * SError and panics the phone (observed on sm7125). */
+		gmu->fw_faulted = true;
+		return 0;
+	}
+	
 	/* Remove the bus vote */
 	dev_pm_opp_set_opp(&gpu->pdev->dev, NULL);
 
@@ -1504,9 +1595,7 @@ int a6xx_gmu_stop(struct a6xx_gpu *a6xx_gpu)
 	 * was successful
 	 */
 	a6xx_gmu_gxpd_put(gmu);
-
 	clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
-
 	pm_runtime_put_sync(gmu->dev);
 
 	return 0;
@@ -2160,6 +2249,7 @@ static int cxpd_notifier_cb(struct notifier_block *nb,
 {
 	struct a6xx_gmu *gmu = container_of(nb, struct a6xx_gmu, pd_nb);
 
+
 	if (action == GENPD_NOTIFY_OFF)
 		complete_all(&gmu->pd_gate);
 
@@ -2234,6 +2324,12 @@ int a6xx_gmu_wrapper_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 
 	/* Identify gmu base offset from gpu base address */
 	gmu->mmio_offset = (u32)(start - res->start);
+
+	/* sm7125: the CPU-side SPTPRAC handshake never completes (the
+	 * status stays 0xa8 = GDSC_ON + GX_CLK_OFF) and its failure faults
+	 * the CM3 in the following BOOT_SLUMBER OOB handshake. Let the
+	 * GMU manage SPTP power: skip all CPU-side SPTPRAC MMIO. */
+	gmu->no_sptprac = of_machine_is_compatible("qcom,sm7125");
 
 	gmu->cxpd = dev_pm_domain_attach_by_name(gmu->dev, "cx");
 	if (IS_ERR(gmu->cxpd)) {
@@ -2394,6 +2490,10 @@ int a6xx_gmu_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 	/* Identify gmu base offset from gpu base address */
 	gmu->mmio_offset = (u32)(start - res->start);
 
+	/* sm7125: GMU manages SPTP power; skip CPU-side SPTPRAC handshake (see
+	 * a6xx_sptprac_disable). */
+	gmu->no_sptprac = of_machine_is_compatible("qcom,sm7125");
+
 	if (adreno_is_a650_family(adreno_gpu) ||
 	    adreno_is_a7xx(adreno_gpu)) {
 		gmu->rscc = devm_platform_ioremap_resource_byname(pdev, "rscc");
@@ -2463,6 +2563,7 @@ int a6xx_gmu_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 	/* Initialize RPMh */
 	a6xx_gmu_rpmh_init(gmu);
 
+	gmu->first_slumber = true;
 	gmu->initialized = true;
 
 	return 0;

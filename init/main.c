@@ -1392,7 +1392,6 @@ static const char *initcall_level_names[] __initdata = {
 	"device",
 	"late",
 };
-
 static int __init ignore_unknown_bootoption(char *param, char *val,
 			       const char *unused, void *arg)
 {

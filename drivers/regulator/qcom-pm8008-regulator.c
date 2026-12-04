@@ -51,7 +51,8 @@ static const struct linear_range pldo_ranges[] = {
 
 static const struct pm8008_regulator_data pm8008_reg_data[] = {
 	{ "ldo1", "vdd-l1-l2", 0x4000, 225000, nldo_ranges, },
-	{ "ldo2", "vdd-l1-l2", 0x4100, 225000, nldo_ranges, },
+	/* Qualcomm's downstream driver gives LDO2 a 75 mV minimum dropout */
+	{ "ldo2", "vdd-l1-l2", 0x4100, 75000, nldo_ranges, },
 	{ "ldo3", "vdd-l3-l4", 0x4200, 300000, pldo_ranges, },
 	{ "ldo4", "vdd-l3-l4", 0x4300, 300000, pldo_ranges, },
 	{ "ldo5", "vdd-l5",    0x4400, 200000, pldo_ranges, },
