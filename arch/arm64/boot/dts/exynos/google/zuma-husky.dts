@@ -701,8 +701,10 @@
  *   CP2AP: wake_up gpa6-5, phone_active gpa7-0, cp_wrst_n gpa0-1
  *   PERST gph0-0, CLKREQ gph0-1, doorbell 0x14e60000; carveouts as Pixel 9.
  * Husky has no AP2CP partial-reset line, and no CP PMIC on the bit-banged
- * SPMI bus (gpa3-0/1, free: serial_18 stays off): only the S5910 DCXO buffer,
- * with husky's own turn-on sequence (bootloader DT s5910,seq).
+ * SPMI bus (gpa3-0/1, free: serial_18 stays off): only the S5910 DCXO buffer.
+ * The bootloader leaves the buffer on and husky's bootloader DT has no
+ * turn-on sequence for it (its s5910,seq is the shutdown sequence), so no
+ * google,dcxo-on-seq: the buffer is left as the bootloader set it.
  *
  * Everything here stays disabled until the first CP boot is cleared: the RC
  * probe already powers the CP (exynos_cp_power_warm_reset()) and the modem
@@ -736,10 +738,6 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&cp2ap_cp_wrst>;
 		google,cp-dcxo = <&cp_s5910>;
-		/* write 0x215 = 0x0f, wait 1 s, 0x20e = 0x04, 0x240 = 0x10 */
-		google,dcxo-on-seq = <0x215 0x0f 1000>,
-				     <0x20e 0x04 0>,
-				     <0x240 0x10 0>;
 		status = "disabled";
 	};
 
