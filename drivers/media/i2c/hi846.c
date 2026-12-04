@@ -68,6 +68,8 @@
 #define HI846_ANAL_GAIN_MIN		0
 #define HI846_ANAL_GAIN_MAX		240
 #define HI846_ANAL_GAIN_STEP		8
+/* 1 + value / 16, so 3x; enough for a usable image indoors */
+#define HI846_ANAL_GAIN_DEFAULT		32
 
 /* Digital gain controls from sensor */
 #define HI846_REG_MWB_GR_GAIN_H		0x0078
@@ -1357,6 +1359,9 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
 	if (!ret || ret == -EAGAIN)
 		return 0;
 
+	/* The 16-bit writes below only ever set ret on error */
+	ret = 0;
+
 	switch (ctrl->id) {
 	case V4L2_CID_ANALOGUE_GAIN:
 		ret = hi846_write_reg(hi846, HI846_REG_ANALOG_GAIN, ctrl->val);
@@ -1456,7 +1461,7 @@ static int hi846_init_controls(struct hi846 *hi846)
 
 	v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 			  HI846_ANAL_GAIN_MIN, HI846_ANAL_GAIN_MAX,
-			  HI846_ANAL_GAIN_STEP, HI846_ANAL_GAIN_MIN);
+			  HI846_ANAL_GAIN_STEP, HI846_ANAL_GAIN_DEFAULT);
 	v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
 			  HI846_DGTL_GAIN_MIN, HI846_DGTL_GAIN_MAX,
 			  HI846_DGTL_GAIN_STEP, HI846_DGTL_GAIN_DEFAULT);
@@ -1628,9 +1633,34 @@ out:
 	return ret;
 }
 
+static int hi846_claim_core_voltage(struct hi846 *hi846)
+{
+	unsigned int tries;
+	int ret;
+
+	/* Wait for a sensor briefly holding the shared rail lower, e.g. at probe */
+	for (tries = 0; tries < 50; tries++) {
+		ret = regulator_set_voltage(hi846->supplies[2].consumer,
+					    1200000, 1200000);
+		if (ret != -EINVAL)
+			break;
+		msleep(20);
+	}
+
+	return ret;
+}
+
 static int hi846_power_on(struct hi846 *hi846)
 {
 	int ret;
+
+	/*
+	 * Ask for the core voltage: some boards share the rail with sensors
+	 * that run their core at a lower voltage.
+	 */
+	ret = hi846_claim_core_voltage(hi846);
+	if (ret)
+		return ret;
 
 	ret = regulator_bulk_enable(HI846_NUM_SUPPLIES, hi846->supplies);
 	if (ret < 0)
@@ -1666,7 +1696,10 @@ static int hi846_power_off(struct hi846 *hi846)
 		gpiod_set_value_cansleep(hi846->shutdown_gpio, 1);
 
 	clk_disable_unprepare(hi846->clock);
-	return regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
+	regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
+	regulator_set_voltage(hi846->supplies[2].consumer, 0, INT_MAX);
+
+	return 0;
 }
 
 static int __maybe_unused hi846_suspend(struct device *dev)
@@ -1687,6 +1720,15 @@ static int __maybe_unused hi846_resume(struct device *dev)
 	return hi846_power_on(hi846);
 }
 
+static bool hi846_mode_supported(struct hi846 *hi846,
+				 const struct hi846_mode *mode)
+{
+	if (hi846->nr_lanes == 2)
+		return mode->reg_list_2lane.num_of_regs;
+
+	return mode->reg_list_4lane.num_of_regs;
+}
+
 static int hi846_set_format(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_state *sd_state,
 			    struct v4l2_subdev_format *format)
@@ -1695,6 +1737,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 	struct v4l2_mbus_framefmt *mf = &format->format;
 	struct i2c_client *client = v4l2_get_subdevdata(sd);
 	const struct hi846_datafmt *fmt = hi846_find_datafmt(mf->code);
+	const struct hi846_mode *mode;
 	u32 tgt_fps;
 	s32 vblank_def, h_blank;
 
@@ -1709,18 +1752,15 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 		return 0;
 	}
 
-	if (hi846->nr_lanes == 2) {
-		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 2 lanes\n");
-			return -EINVAL;
-		}
-	} else {
-		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 4 lanes\n");
-			return -EINVAL;
-		}
+	/* Check the requested mode, not the current one */
+	mode = v4l2_find_nearest_size(supported_modes,
+				      ARRAY_SIZE(supported_modes),
+				      width, height, mf->width, mf->height);
+
+	if (!hi846_mode_supported(hi846, mode)) {
+		dev_err(&client->dev, "this mode is not supported for %d lanes\n",
+			hi846->nr_lanes);
+		return -EINVAL;
 	}
 
 	mutex_lock(&hi846->mutex);
@@ -1732,10 +1772,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 
 	hi846->fmt = fmt;
 
-	hi846->cur_mode =
-		v4l2_find_nearest_size(supported_modes,
-				       ARRAY_SIZE(supported_modes),
-				       width, height, mf->width, mf->height);
+	hi846->cur_mode = mode;
 	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
 		hi846->cur_mode->width, hi846->cur_mode->height);
 
@@ -2052,11 +2089,12 @@ static int hi846_probe(struct i2c_client *client)
 		return ret;
 	}
 
-	hi846->clock = devm_v4l2_sensor_clk_get(&client->dev, NULL);
-	if (IS_ERR(hi846->clock))
-		return dev_err_probe(&client->dev, PTR_ERR(hi846->clock),
-				     "failed to get clock: %pe\n",
-				     hi846->clock);
+	hi846->clock = devm_clk_get(&client->dev, NULL);
+	if (IS_ERR(hi846->clock)) {
+		dev_err(&client->dev, "failed to get clock: %pe\n",
+			hi846->clock);
+		return PTR_ERR(hi846->clock);
+	}
 
 	mclk_freq = clk_get_rate(hi846->clock);
 	if (mclk_freq != 25000000)
@@ -2085,7 +2123,10 @@ static int hi846_probe(struct i2c_client *client)
 	if (ret)
 		goto err_power_off;
 
+	/* 640x480 has no 4-lane mode; start from the first supported one */
 	hi846->cur_mode = &supported_modes[0];
+	while (!hi846_mode_supported(hi846, hi846->cur_mode))
+		hi846->cur_mode++;
 
 	ret = hi846_init_controls(hi846);
 	if (ret) {

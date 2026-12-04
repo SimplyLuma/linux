@@ -174,6 +174,25 @@
 #define VFE_BUS_WM_FRAME_INC(n)			(0x2258 + (n) * 0x100)
 #define VFE_BUS_WM_BURST_LIMIT(n)		(0x225c + (n) * 0x100)
 
+
+static u64 ev_lastdone;
+static u64 ev_lastgap;
+
+void vfe_evt_touch(void)
+{
+ev_lastdone = ktime_get_ns();
+ev_lastgap = 0;
+}
+static struct work_struct vfe_hard_work;
+static struct vfe_device *vfe_hard_vfe;
+static atomic_t vfe_hard_pending = ATOMIC_INIT(0);
+static atomic_t ev_stallcnt = ATOMIC_INIT(0);
+static atomic_t ev_work_inited = ATOMIC_INIT(0);
+static void vfe_hard_recover(struct work_struct *w);
+
+
+
+
 static inline void vfe_reg_set(struct vfe_device *vfe, u32 reg, u32 set_bits)
 {
 	u32 bits = readl_relaxed(vfe->base + reg);
@@ -342,6 +361,44 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		writel_relaxed(vfe_bus_status[i], vfe->base + VFE_BUS_IRQ_CLEAR(i));
 	}
 
+
+	{
+		u64 noww = ktime_get_ns();
+
+		if (ev_lastdone && noww - ev_lastdone > (ev_lastgap * 3 > 100000000ULL ? (ev_lastgap * 3 < 400000000ULL ? ev_lastgap * 3 : 400000000ULL) : 100000000ULL) &&
+		    vfe->line[0].output.state == VFE_OUTPUT_ON &&
+		    vfe->line[0].output.gen2.active_num > 0) {
+			struct vfe_line *wline = &vfe->line[0];
+			struct vfe_output *wout = &wline->output;
+			unsigned long wflags;
+
+			spin_lock_irqsave(&vfe->output_lock, wflags);
+			if (wout->buf[0]) {
+				vfe_wm_stop(vfe, wout->wm_idx[0]);
+				vfe_wm_start(vfe, wout->wm_idx[0], wline);
+				vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[0]->addr[0], wline);
+				vfe_reg_update(vfe, 0);
+				if (wout->buf[1]) {
+					vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[1]->addr[0], wline);
+					vfe_reg_update(vfe, 0);
+				}
+				ev_lastdone = noww;
+				ev_lastgap = 0;
+				if (!list_empty(&wout->pending_bufs) || atomic_inc_return(&ev_stallcnt) >= 3) {
+					if (!atomic_read(&ev_work_inited)) {
+						atomic_set(&ev_work_inited, 1);
+						INIT_WORK(&vfe_hard_work, vfe_hard_recover);
+					}
+					if (!atomic_xchg(&vfe_hard_pending, 1)) {
+						vfe_hard_vfe = vfe;
+						schedule_work(&vfe_hard_work);
+					}
+				}
+			}
+			spin_unlock_irqrestore(&vfe->output_lock, wflags);
+		}
+	}
+
 	/* Enforce ordering between IRQ reading and interpretation */
 	wmb();
 
@@ -364,9 +421,8 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 			vfe->isr_ops.comp_done(vfe, i);
 
 	for (wm = 0; wm < MSM_VFE_IMAGE_MASTERS_NUM; wm++)
-		if (status0 & BIT(9))
-			if (vfe_bus_status[1] & STATUS1_WM_CLIENT_BUF_DONE(wm))
-				vfe->isr_ops.wm_done(vfe, wm);
+		if (vfe_bus_status[1] & STATUS1_WM_CLIENT_BUF_DONE(wm))
+			vfe->isr_ops.wm_done(vfe, wm);
 
 	return IRQ_HANDLED;
 }
@@ -524,6 +580,9 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	output = &vfe->line[vfe->wm_output_map[wm]].output;
 
 	ready_buf = output->buf[0];
+if (ev_lastdone)
+ev_lastgap = ktime_get_ns() - ev_lastdone;
+ev_lastdone = ktime_get_ns();
 	if (!ready_buf) {
 		dev_err_ratelimited(vfe->camss->dev,
 				    "Missing ready buf %d!\n", output->state);
@@ -540,10 +599,11 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 
 	output->buf[index] = vfe_buf_get_pending(output);
 
-	if (output->buf[index])
-		vfe_wm_update(vfe, output->wm_idx[0], output->buf[index]->addr[0], line);
-	else
-		output->gen2.active_num--;
+if (output->buf[index]) {
+vfe_wm_update(vfe, output->wm_idx[0], output->buf[index]->addr[0], line);
+} else {
+output->gen2.active_num--;
+}
 
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
@@ -569,11 +629,14 @@ static const struct camss_video_ops vfe_video_ops_170 = {
 	.flush_buffers = vfe_flush_buffers,
 };
 
+
 static void vfe_subdev_init(struct device *dev, struct vfe_device *vfe)
 {
 	vfe->isr_ops = vfe_isr_ops_170;
 	vfe->video_ops = vfe_video_ops_170;
 }
+
+
 
 const struct vfe_hw_ops vfe_ops_170 = {
 	.global_reset = vfe_global_reset,
@@ -593,3 +656,59 @@ const struct vfe_hw_ops vfe_ops_170 = {
 	.vfe_wm_stop = vfe_wm_stop,
 	.vfe_wm_update = vfe_wm_update,
 };
+
+
+static void vfe_hard_recover(struct work_struct *w)
+{
+struct vfe_device *vfe = vfe_hard_vfe;
+struct vfe_line *wline = &vfe->line[0];
+struct vfe_output *wout = &wline->output;
+struct camss_buffer *b0, *b1;
+unsigned long flags;
+int n = 0;
+
+spin_lock_irqsave(&vfe->output_lock, flags);
+vfe_wm_stop(vfe, wout->wm_idx[0]);
+b0 = wout->buf[0];
+b1 = wout->buf[1];
+wout->buf[0] = NULL;
+wout->buf[1] = NULL;
+wout->gen2.active_num = 0;
+spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+if (vfe_reset(vfe))
+vfe_enable_irq_common(vfe);
+vfe->reg_update = 0;
+
+spin_lock_irqsave(&vfe->output_lock, flags);
+if (wout->state == VFE_OUTPUT_ON && wout->wm_idx[0] < MSM_VFE_IMAGE_MASTERS_NUM) {
+vfe_wm_start(vfe, wout->wm_idx[0], wline);
+if (b0)
+wout->buf[wout->gen2.active_num++] = b0;
+if (b1)
+wout->buf[wout->gen2.active_num++] = b1;
+while (wout->gen2.active_num < 2) {
+struct camss_buffer *b = vfe_buf_get_pending(wout);
+if (!b)
+break;
+wout->buf[wout->gen2.active_num++] = b;
+}
+if (wout->gen2.active_num > 0 && wout->buf[0]) {
+int k;
+vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[0]->addr[0], wline);
+vfe_reg_update(vfe, 0);
+for (k = 1; k < wout->gen2.active_num; k++) {
+vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[k]->addr[0], wline);
+vfe_reg_update(vfe, 0);
+}
+n = wout->gen2.active_num;
+} else {
+wout->gen2.active_num = 0;
+}
+}
+spin_unlock_irqrestore(&vfe->output_lock, flags);
+ev_lastdone = ktime_get_ns();
+ev_lastgap = 0;
+atomic_set(&ev_stallcnt, 0);
+atomic_set(&vfe_hard_pending, 0);
+}

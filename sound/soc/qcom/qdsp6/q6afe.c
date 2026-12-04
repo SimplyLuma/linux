@@ -1002,7 +1002,8 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		break;
 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
 		afe->result.opcode = hdr->opcode;
-		afe->result.status = res->status;
+		/* The payload is only the client handle, there is no status word */
+		afe->result.status = 0;
 		wake_up(&afe->wait);
 		break;
 	default:
@@ -1863,6 +1864,7 @@ int q6afe_unvote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 	if (ret < 0)
 		dev_err(afe->dev, "AFE failed to unvote (%d)\n", hw_block_id);
 
+	pr_info_ratelimited("q6afe unvote id=%u ret=%d\n", hw_block_id, ret);
 	return ret;
 }
 EXPORT_SYMBOL(q6afe_unvote_lpass_core_hw);
@@ -1900,6 +1902,7 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 	if (ret)
 		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
 
+	pr_info_ratelimited("q6afe vote id=%u ret=%d\n", hw_block_id, ret);
 	return ret;
 }
 EXPORT_SYMBOL(q6afe_vote_lpass_core_hw);

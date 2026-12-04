@@ -167,14 +167,69 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+/*
+ * Oplus ABL (RMX2061/reatoll) pads /chosen with FDT_NOP tokens when it
+ * merges its boot parameters into the device tree; some kernels then
+ * hang in early boot. Strip them in place before any parser walks the
+ * blob. Forward-only compaction (d <= s), single memmove pass.
+ */
+static void __init early_fdt_strip_nops(void *fdt)
+{
+	__be32 *b = fdt;
+	u32 totalsize, off_struct, nops = 0;
+	u32 *s, *d, *end;
+
+	if (be32_to_cpu(b[0]) != cpu_to_be32(0xd00dfeed))
+		return;
+
+	totalsize = be32_to_cpu(b[1]);
+	off_struct = be32_to_cpu(b[2]);
+	if (off_struct + 4 > totalsize)
+		return;
+
+	s = d = (u32 *)((char *)fdt + off_struct);
+	end = (u32 *)((char *)fdt + totalsize);
+
+	while (s < end) {
+		u32 tok = be32_to_cpup((__be32 *)s);
+		u32 words = 1;
+
+		if (tok == 0x4) {		/* FDT_NOP: drop */
+			s++;
+			nops++;
+			continue;
+		}
+		if (tok == 0x3) {		/* FDT_PROP: tag, len, nameoff, data */
+			words = 3 + ALIGN(be32_to_cpup((__be32 *)s + 1), 4) / 4;
+		} else if (tok == 0x1) {	/* FDT_BEGIN_NODE: tag, name[] */
+			words = 1 + ALIGN(strlen((char *)(s + 1)) + 1, 4) / 4;
+		} else if (tok == 0x9) {	/* FDT_END */
+			break;
+		}
+		/* FDT_END_NODE (0x2): single word, copied as-is */
+
+		if (d != s && words)
+			memmove(d, s, words * 4);
+		d += words;
+		s += words;
+	}
+
+	if (d != s) {
+		*d = cpu_to_be32(0x9);	/* new FDT_END */
+		pr_notice("FDT: stripped %u NOPs from /chosen padding\n", nops);
+	}
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
 
-	if (dt_virt)
+	if (dt_virt) {
 		memblock_reserve(dt_phys, size);
+		early_fdt_strip_nops(dt_virt);
+	}
 
 	/*
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
@@ -290,6 +345,11 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	early_ioremap_init();
 
 	setup_machine_fdt(__fdt_pointer);
+	{
+		volatile unsigned long i;
+		for (i = 0; i < 2000000000; i++)
+			__asm__ volatile("nop");
+	}
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the

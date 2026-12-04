@@ -285,6 +285,7 @@ struct tx_macro {
 	int dec_mode[NUM_DECIMATORS];
 	struct lpass_macro *pds;
 	bool bcs_clk_en;
+	bool clk_failed;
 };
 #define to_tx_macro(_hw) container_of(_hw, struct tx_macro, hw)
 
@@ -2151,6 +2152,7 @@ static int swclk_gate_enable(struct clk_hw *hw)
 
 	ret = clk_prepare_enable(tx->mclk);
 	if (ret) {
+		pr_info_ratelimited("txm swclk: mclk=%d\n", ret);
 		dev_err(tx->dev, "failed to enable mclk\n");
 		return ret;
 	}
@@ -2404,6 +2406,14 @@ static int tx_macro_runtime_suspend(struct device *dev)
 	struct tx_macro *tx = dev_get_drvdata(dev);
 
 	regcache_cache_only(tx->regmap, true);
+	pr_info_ratelimited("txm susp: clk_failed=%d\n", tx->clk_failed);
+
+	if (tx->clk_failed) {
+		/* clocks were never enabled, do not latch runtime_error */
+		tx->clk_failed = false;
+		return 0;
+	}
+
 	regcache_mark_dirty(tx->regmap);
 
 	clk_disable_unprepare(tx->fsgen);
@@ -2420,8 +2430,8 @@ static int tx_macro_runtime_resume(struct device *dev)
 
 	ret = clk_prepare_enable(tx->mclk);
 	if (ret) {
-		dev_err(dev, "unable to prepare mclk\n");
-		return ret;
+		pr_info_ratelimited("txm res: pmclk FAIL=%d\n", ret);
+		goto err_stay_cache_only;
 	}
 
 	ret = clk_prepare_enable(tx->npl);
@@ -2436,16 +2446,36 @@ static int tx_macro_runtime_resume(struct device *dev)
 		goto err_fsgen;
 	}
 
+	tx->clk_failed = false;
+
 	regcache_cache_only(tx->regmap, false);
-	regcache_sync(tx->regmap);
+	ret = regcache_sync(tx->regmap);
+	pr_info_ratelimited("txm res: sync=%d\n", ret);
+	if (ret) {
+		regcache_cache_only(tx->regmap, true);
+		regcache_mark_dirty(tx->regmap);
+		clk_disable_unprepare(tx->fsgen);
+		clk_disable_unprepare(tx->npl);
+		clk_disable_unprepare(tx->mclk);
+		return ret;
+	}
 
 	return 0;
 err_fsgen:
 	clk_disable_unprepare(tx->npl);
 err_npl:
 	clk_disable_unprepare(tx->mclk);
-
-	return ret;
+err_stay_cache_only:
+	/*
+	 * The LPASS clocks need the ADSP. Returning the error would
+	 * latch runtime_error and break every consumer until reboot.
+	 * Stay cache-only and retry when the DSP is back.
+	 */
+	dev_err(dev, "clk prepare failed (%d), staying cache-only", ret);
+	regcache_cache_only(tx->regmap, true);
+	regcache_mark_dirty(tx->regmap);
+	tx->clk_failed = true;
+	return 0;
 }
 
 static const struct dev_pm_ops tx_macro_pm_ops = {

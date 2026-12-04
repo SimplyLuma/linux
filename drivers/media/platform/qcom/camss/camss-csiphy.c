@@ -153,7 +153,9 @@ static int csiphy_set_clock_rates(struct csiphy_device *csiphy)
 		struct camss_clock *clock = &csiphy->clock[i];
 
 		if (csiphy->rate_set[i]) {
-			u64 min_rate = link_freq / 4;
+			/* C-PHY carries more than the link frequency suggests */
+			u64 min_rate = csiphy->cfg.csi2->lane_cfg.phy_cfg ==
+				       V4L2_MBUS_CSI2_CPHY ? 0 : link_freq / 4;
 			long round_rate;
 
 			camss_add_clock_margin(&min_rate);
@@ -271,6 +273,7 @@ static int csiphy_stream_on(struct csiphy_device *csiphy)
 				csiphy->fmt[MSM_CSIPHY_PAD_SINK].code);
 	u8 num_lanes = csiphy->cfg.csi2->lane_cfg.num_data;
 	u8 val;
+	int ret;
 
 	link_freq = camss_get_link_freq(&csiphy->subdev.entity, bpp, num_lanes);
 
@@ -279,6 +282,14 @@ static int csiphy_stream_on(struct csiphy_device *csiphy)
 			"Cannot get CSI2 transmitter's link frequency\n");
 		return -EINVAL;
 	}
+
+	/*
+	 * The clocks were set at power on, before the sensor mode and so its
+	 * link frequency were chosen. Size them for the link actually used.
+	 */
+	ret = csiphy_set_clock_rates(csiphy);
+	if (ret < 0)
+		return ret;
 
 	if (csiphy->base_clk_mux) {
 		val = readl_relaxed(csiphy->base_clk_mux);
@@ -626,7 +637,7 @@ int msm_csiphy_subdev_init(struct camss *camss,
 		 dev_name(dev), MSM_CSIPHY_NAME, csiphy->id);
 
 	ret = devm_request_irq(dev, csiphy->irq, csiphy->res->hw_ops->isr,
-			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
+			       IRQF_NO_AUTOEN,
 			       csiphy->irq_name, csiphy);
 	if (ret < 0) {
 		dev_err(dev, "request_irq failed: %d\n", ret);
@@ -722,6 +733,26 @@ static int csiphy_link_setup(struct media_entity *entity,
 			     const struct media_pad *local,
 			     const struct media_pad *remote, u32 flags)
 {
+	if ((local->flags & MEDIA_PAD_FL_SINK) &&
+	    (flags & MEDIA_LNK_FL_ENABLED)) {
+		struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(entity);
+		struct csiphy_device *csiphy = v4l2_get_subdevdata(sd);
+		struct v4l2_subdev *sensor;
+		struct camss_async_subdev *csd;
+
+		/*
+		 * Several sensors may share a CSIPHY; only one may stream at
+		 * a time. Take the lane config from whichever link gets enabled
+		 * last and trust the pipeline handler / userspace for one-at-
+		 * a-time usage. Rejecting with -EBUSY here breaks consumers
+		 * (pipewire libcamera SPA) that probe cameras concurrently.
+		 */
+		sensor = media_entity_to_v4l2_subdev(remote->entity);
+		csd = sensor->host_priv;
+		if (csd)
+			csiphy->cfg.csi2 = &csd->interface.csi2;
+	}
+
 	if ((local->flags & MEDIA_PAD_FL_SOURCE) &&
 	    (flags & MEDIA_LNK_FL_ENABLED)) {
 		struct v4l2_subdev *sd;

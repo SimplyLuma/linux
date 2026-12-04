@@ -157,6 +157,7 @@ static const char * const download_mode_name[] = {
 	[QCOM_DLOAD_BOTHDUMP]	= "full,mini",
 };
 
+
 static struct qcom_scm *__scm;
 
 static int qcom_scm_clk_enable(void)
@@ -1370,7 +1371,6 @@ int qcom_scm_assign_mem(phys_addr_t mem_addr, size_t mem_sz,
 	__le32 *src;
 	int ret, i, b;
 	u64 srcvm_bits = *srcvm;
-
 	src_sz = hweight64(srcvm_bits) * sizeof(*src);
 	mem_to_map_sz = sizeof(*mem_to_map);
 	dest_sz = dest_cnt * sizeof(*destvm);
@@ -1381,7 +1381,6 @@ int qcom_scm_assign_mem(phys_addr_t mem_addr, size_t mem_sz,
 							ptr_sz, GFP_KERNEL);
 	if (!ptr)
 		return -ENOMEM;
-
 	ptr_phys = qcom_tzmem_to_phys(ptr);
 
 	/* Fill source vmid detail */
@@ -1409,7 +1408,6 @@ int qcom_scm_assign_mem(phys_addr_t mem_addr, size_t mem_sz,
 		destvm->ctx_size = 0;
 		next_vm |= BIT(newvm->vmid);
 	}
-
 	ret = __qcom_scm_assign_mem(__scm->dev, mem_to_map_phys, mem_to_map_sz,
 				    ptr_phys, src_sz, dest_phys, dest_sz);
 	if (ret) {
@@ -2913,6 +2911,5 @@ static int __init qcom_scm_init(void)
 	return platform_driver_register(&qcom_scm_driver);
 }
 subsys_initcall(qcom_scm_init);
-
 MODULE_DESCRIPTION("Qualcomm Technologies, Inc. SCM driver");
 MODULE_LICENSE("GPL v2");

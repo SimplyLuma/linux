@@ -115,7 +115,13 @@ struct a6xx_gmu {
 
 	bool initialized;
 	bool hung;
+	bool fw_faulted;
+	bool sptprac_off_fail; /* last a6xx_sptprac_disable() timed out */
+	bool no_sptprac; /* sm7125: GMU manages SPTP power, skip CPU handshake */
 	bool legacy; /* a618 or a630 */
+	bool first_slumber; /* skip first slumber after cold GMU boot (sm7125 fw fault) */
+	bool slum_fault; /* fault during idle slumber handshake (recoverable) */
+	bool cx_busy_stuck; /* CX busy poll failed mid-power-down: wedged, keep rails on */
 
 	/* For power domain callback */
 	struct notifier_block pd_nb;

@@ -3,16 +3,21 @@
 # Qualcomm SM7125 (Snapdragon 720G) family options, merged over the arm64
 # defconfig and luma/config/luma.fragment before luma/config/release.fragment.
 #
-# Platform infrastructure for the SM7125 boards (Realme 6 Pro, "reattoll"):
+# Platform infrastructure for the SM7125 boards (Realme 6 Pro, "reatoll"):
 # SC7180 pinctrl and clock controllers, interconnects, SCM and TZ memory,
-# remoteproc plumbing, UFS inline crypto, USB (dwc3-of-simple claims
-# "qcom,dwc3" on this base), plus the drivers the reatoll DT uses: MSM DSI
-# display, WCN3990 WiFi and Bluetooth, the bq27421 fuel gauge, PM8008, the
-# WLED backlight, SPMI flash LEDs and the PM8xxx vibrator.
+# remoteproc plumbing, UFS storage with inline crypto, USB (dwc3-of-simple
+# claims "qcom,dwc3" on this base), plus the drivers the reatoll DT uses:
+# MSM DSI display, WCN3990 WiFi and Bluetooth, the bq27421 fuel gauge,
+# PM8008, the WLED backlight, SPMI flash LEDs and the PM8xxx vibrator.
 #
-# The camera (CAMSS/CCI and sensors), audio (WCD9375 and the LPASS macros)
-# and the panel, touchscreen and charger drivers are out of tree and land
-# with the sm7125 device patch series; their options are added then.
+# Everything the boot image needs before the root filesystem mounts is
+# built in (=y): the donor ramdisk carries modules for the donor kernel, so
+# the UFS host, its QMP PHY, the DRM stack with the simpledrm console and
+# the NT36672C JDI panel must not be modules. The camera, audio, touch,
+# charger and remoteproc drivers load from the root filesystem.
+#
+# The defconfig reduces debug info, which forbids the BTF luma.fragment
+# needs; full DWARF it is.
 
 # SoC platform
 CONFIG_PINCTRL_SC7180=y
@@ -22,6 +27,8 @@ CONFIG_QCOM_TZMEM=y
 CONFIG_QCOM_SOCINFO=y
 CONFIG_QCOM_GDSC=y
 CONFIG_QCOM_SMEM_STATE=y
+CONFIG_QCOM_LLCC=y
+# CONFIG_QCOM_OCMEM is not set
 CONFIG_QCOM_MDT_LOADER=y
 CONFIG_QCOM_PIL_INFO=m
 CONFIG_QCOM_RPROC_COMMON=m
@@ -32,23 +39,45 @@ CONFIG_QCOM_PDR_MSG=y
 CONFIG_QCOM_PD_MAPPER=y
 CONFIG_QCOM_INLINE_CRYPTO_ENGINE=y
 CONFIG_QCOM_UBWC_CONFIG=y
-CONFIG_QCOM_VADC_COMMON=y
+CONFIG_QCOM_VADC_COMMON=m
 CONFIG_INTERCONNECT_QCOM_RPMH=y
 CONFIG_INTERCONNECT_QCOM_BCM_VOTER=y
+
+# Debug info: full DWARF so BTF (luma.fragment) can be generated
+# Tracing and kprobes: BPF LSM (luma.fragment) needs kprobe events over
+# the tracing stack; the defconfig disables FTRACE
+CONFIG_FTRACE=y
+CONFIG_KPROBES=y
+
+# CONFIG_DEBUG_INFO_REDUCED is not set
+
+# QRTR built in so the QMI/PDR helpers above can be built in with it
+CONFIG_QRTR=y
+
+# Type-C core built in so PMIC GLINK (release.fragment) can be built in
+CONFIG_TYPEC=y
 
 # Clock controllers
 CONFIG_SC_GCC_7180=y
 CONFIG_SC_DISPCC_7180=y
 CONFIG_SC_CAMCC_7180=m
 
-# UFS storage (SCSI_UFS_QCOM is in the defconfig) and its QMP PHY
+# UFS storage: the Qualcomm glue is =m in the defconfig, the root lives here;
+# the QMP core must be built in for its UFS/USB children to be
+CONFIG_PHY_QCOM_QMP=y
+CONFIG_SCSI_UFS_QCOM=y
+CONFIG_PHY_QCOM_QMP_USB=y
 CONFIG_PHY_QCOM_QMP_UFS=y
 
 # USB
 CONFIG_USB_DWC3_OF_SIMPLE=y
 CONFIG_USB_DWC3_DUAL_ROLE=y
 
-# Display: MSM DSI/DPU; the NT36672C panel driver lands with the patch series
+# Display: MSM DSI/DPU over a built-in DRM core, with the simpledrm
+# console (LLCC-voted scanout) and the NT36672C JDI panel
+CONFIG_DRM=y
+CONFIG_DRM_KMS_HELPER=y
+CONFIG_DRM_SIMPLEDRM=y
 CONFIG_DRM_MSM=y
 CONFIG_DRM_MSM_KMS_FBDEV=y
 CONFIG_DRM_MSM_MDSS=y
@@ -56,7 +85,11 @@ CONFIG_DRM_MSM_DPU=y
 CONFIG_DRM_MSM_DSI=y
 CONFIG_DRM_MSM_DSI_10NM_PHY=y
 CONFIG_DRM_MSM_GPU_STATE=y
+CONFIG_DRM_PANEL_NOVATEK_NT36672C_JDI=y
 CONFIG_BACKLIGHT_CLASS_DEVICE=y
+
+# Touch (in-cell, on the same NT36672C IC, SPI)
+CONFIG_TOUCHSCREEN_NT36XXX_SPI=m
 
 # WCN3990 WiFi + Bluetooth
 CONFIG_ATH10K_CE=y
@@ -64,6 +97,29 @@ CONFIG_BT_QCA=m
 CONFIG_BT_HCIUART_H4=y
 CONFIG_BT_HCIUART_SERDEV=y
 CONFIG_BT_RFCOMM=m
+
+# Cameras
+CONFIG_VIDEO_QCOM_CAMSS=m
+CONFIG_VIDEO_HI846=m
+CONFIG_VIDEO_IMX471=m
+CONFIG_VIDEO_S5K3M5=m
+CONFIG_VIDEO_S5KGW1=m
+CONFIG_VIDEO_GC2375H=m
+CONFIG_VIDEO_GC8054=m
+CONFIG_VIDEO_BU64253=m
+CONFIG_MFD_QCOM_PM8008=m
+CONFIG_REGULATOR_QCOM_PM8008=m
+
+# Audio: WCD937X on SC7180 with the LPASS macros
+CONFIG_SND_SOC_SC7180=m
+CONFIG_SND_SOC_WCD937X=m
+CONFIG_SND_SOC_WCD937X_SDW=m
+CONFIG_SND_SOC_LPASS_MACRO_COMMON=m
+CONFIG_SND_SOC_LPASS_VA_MACRO=m
+CONFIG_SND_SOC_LPASS_RX_MACRO=m
+CONFIG_SND_SOC_LPASS_TX_MACRO=m
+CONFIG_PINCTRL_LPASS_LPI=y
+CONFIG_PINCTRL_SC7280_LPASS_LPI=y
 
 # Input, power and LEDs
 CONFIG_INPUT_KEYBOARD=y
@@ -73,3 +129,24 @@ CONFIG_BATTERY_BQ27XXX=y
 CONFIG_BATTERY_BQ27XXX_I2C=y
 CONFIG_POWER_SUPPLY=y
 CONFIG_POWER_SUPPLY_HWMON=y
+
+# Charging (PM6150, SMB2 generation)
+CONFIG_CHARGER_QCOM_SMB2=m
+
+# Remoteproc and modem
+CONFIG_QCOM_Q6V5_ADSP=m
+CONFIG_QCOM_Q6V5_PAS=m
+CONFIG_QCOM_Q6V5_MSS=m
+CONFIG_QCOM_SYSMON=m
+CONFIG_QCOM_IPA=m
+CONFIG_QCOM_RMTFS_MEM=y
+CONFIG_QCOM_SMP2P=y
+CONFIG_QCOM_SMP2P_SLEEPSTATE=y
+CONFIG_QCOM_QSEECOM=y
+CONFIG_QCOM_FASTRPC=m
+CONFIG_QRTR_SMD=m
+
+# Stable release string: the boot image and modules must not depend on
+# the git state of the tree the kernel was built from
+# CONFIG_LOCALVERSION_AUTO is not set
+CONFIG_LOCALVERSION="-luma1-reatoll"

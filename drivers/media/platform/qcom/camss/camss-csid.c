@@ -539,6 +539,7 @@ const struct csid_format_info *csid_get_fmt_entry(const struct csid_format_info 
 static int csid_set_clock_rates(struct csid_device *csid)
 {
 	struct device *dev = csid->camss->dev;
+	const bool cphy = csid->phy.phy_sel == CSID_PHY_SEL_CPHY;
 	const struct csid_format_info *fmt;
 	s64 link_freq;
 	int i, j;
@@ -554,11 +555,20 @@ static int csid_set_clock_rates(struct csid_device *csid)
 	for (i = 0; i < csid->nclocks; i++) {
 		struct camss_clock *clock = &csid->clock[i];
 
+		/*
+		 * The link frequency undercounts C-PHY data (16 bits per 7
+		 * symbols); run the receive path at its highest rate instead.
+		 */
+		if (cphy && strstr(clock->name, "cphy_rx") && clock->nfreqs) {
+			clk_set_rate(clock->clk, clock->freq[clock->nfreqs - 1]);
+			continue;
+		}
+
 		if (!strcmp(clock->name, "csi0") ||
 		    !strcmp(clock->name, "csi1") ||
 		    !strcmp(clock->name, "csi2") ||
 		    !strcmp(clock->name, "csi3")) {
-			u64 min_rate = link_freq / 4;
+			u64 min_rate = cphy ? 0 : link_freq / 4;
 			long rate;
 
 			camss_add_clock_margin(&min_rate);
@@ -1140,7 +1150,7 @@ int msm_csid_subdev_init(struct camss *camss, struct csid_device *csid,
 	snprintf(csid->irq_name, sizeof(csid->irq_name), "%s_%s%d",
 		 dev_name(dev), MSM_CSID_NAME, csid->id);
 	ret = devm_request_irq(dev, csid->irq, csid->res->hw_ops->isr,
-			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
+			       IRQF_NO_AUTOEN,
 			       csid->irq_name, csid);
 	if (ret < 0) {
 		dev_err(dev, "request_irq failed: %d\n", ret);
@@ -1291,6 +1301,10 @@ static int csid_link_setup(struct media_entity *entity,
 
 			lane_cfg = &csiphy->cfg.csi2->lane_cfg;
 			csid->phy.lane_cnt = lane_cfg->num_data;
+			if (lane_cfg->phy_cfg == V4L2_MBUS_CSI2_CPHY)
+				csid->phy.phy_sel = CSID_PHY_SEL_CPHY;
+			else
+				csid->phy.phy_sel = CSID_PHY_SEL_DPHY;
 			csid->phy.lane_assign = csid_get_lane_assign(lane_cfg, lane_cfg->num_data);
 			csid->tpg_linked = false;
 		}
