@@ -14,3 +14,20 @@
 &cpu5 { compatible = "qcom,kryo465"; };
 &cpu6 { compatible = "qcom,kryo465"; };
 &cpu7 { compatible = "qcom,kryo465"; };
+
+/*
+ * SM7125 display requires voting on both mdp0-mem (EBI) and mdp1-mem (LLCC)
+ * to keep GEMNoC and LLCC awake during scanout intervals, matching vendor
+ * display-RSC per-hop voting behavior and avoiding DPU INTF underruns.
+ */
+&mdss {
+	interconnects = <&mmss_noc MASTER_MDP0 QCOM_ICC_TAG_ALWAYS
+			 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+			<&mmss_noc MASTER_MDP0 QCOM_ICC_TAG_ALWAYS
+			 &gem_noc SLAVE_LLCC QCOM_ICC_TAG_ALWAYS>,
+			<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+			 &config_noc SLAVE_DISPLAY_CFG QCOM_ICC_TAG_ALWAYS>;
+	interconnect-names = "mdp0-mem",
+			     "mdp1-mem",
+			     "cpu-cfg";
+};
