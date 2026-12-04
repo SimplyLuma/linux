@@ -136,7 +136,7 @@ static void exynos_cp_power_s5910_on_seq(struct exynos_cp_power *cp)
 	if (!cp->dcxo)
 		return;
 	if (!seq) {
-		dev_warn(dev, "no google,dcxo-on-seq; S5910 left unprogrammed\n");
+		dev_dbg(dev, "no google,dcxo-on-seq; S5910 left as the bootloader set it\n");
 		return;
 	}
 
