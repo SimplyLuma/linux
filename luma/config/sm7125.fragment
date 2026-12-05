@@ -89,7 +89,6 @@ CONFIG_DRM_PANEL_NOVATEK_NT36672C_JDI=y
 CONFIG_BACKLIGHT_CLASS_DEVICE=y
 
 # Touch (in-cell, on the same NT36672C IC, SPI)
-CONFIG_TOUCHSCREEN_NT36XXX_SPI=m
 
 # WCN3990 WiFi + Bluetooth
 CONFIG_ATH10K_CE=y
@@ -150,3 +149,16 @@ CONFIG_QRTR_SMD=m
 # the git state of the tree the kernel was built from
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_LOCALVERSION="-luma1-reatoll"
+
+# First-boot built-ins and compressed firmware/modules (stage 3)
+# Touch must work on first boot, before the device kit applies
+CONFIG_TOUCHSCREEN_NT36XXX_SPI=y
+CONFIG_SPI_QCOM_GENI=y
+# USB serial console for pre-adoption debugging
+CONFIG_USB_G_SERIAL=y
+# The nightly image ships xz-compressed firmware (ath10k WCN3990, qca BT)
+CONFIG_FW_LOADER_COMPRESS=y
+CONFIG_FW_LOADER_COMPRESS_XZ=y
+# Modules ship as .ko.zst in the device kit, like the Fairphone 6 kit
+CONFIG_MODULE_COMPRESS=y
+CONFIG_MODULE_COMPRESS_ZSTD=y
