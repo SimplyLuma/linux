@@ -154,8 +154,9 @@ CONFIG_LOCALVERSION="-luma1-reatoll"
 # Touch must work on first boot, before the device kit applies
 CONFIG_TOUCHSCREEN_NT36XXX_SPI=y
 CONFIG_SPI_QCOM_GENI=y
-# USB serial console for pre-adoption debugging
-CONFIG_USB_G_SERIAL=y
+# USB serial console as a module: release boot images carry no debug
+# console; the debug boot image variant loads it in the initramfs
+CONFIG_USB_G_SERIAL=m
 # The nightly image ships xz-compressed firmware (ath10k WCN3990, qca BT)
 CONFIG_FW_LOADER_COMPRESS=y
 CONFIG_FW_LOADER_COMPRESS_XZ=y
