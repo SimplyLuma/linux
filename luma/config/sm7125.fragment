@@ -163,3 +163,10 @@ CONFIG_FW_LOADER_COMPRESS_XZ=y
 # Modules ship as .ko.zst in the device kit, like the Fairphone 6 kit
 CONFIG_MODULE_COMPRESS=y
 CONFIG_MODULE_COMPRESS_ZSTD=y
+# The panel backlight is the PM6150L WLED: with the panel built in, the
+# backlight must be available at boot or the panel probe defers forever
+# (the device kit applies only after the display is up)
+CONFIG_BACKLIGHT_QCOM_WLED=y
+# Oplus sensor devinfo for the ADSP sensor firmware (SMEM item 130),
+# loaded before the ADSP remoteproc via a modprobe softdep
+CONFIG_QCOM_OPLUS_SENSOR_DEVINFO=m
