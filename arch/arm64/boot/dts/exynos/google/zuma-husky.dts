@@ -746,14 +746,12 @@
 		cp_rmem_reserved: cp-rmem@ea400000 {
 			reg = <0x0 0xea400000 0xc00000>;
 			no-map;
-			status = "disabled";
 		};
 
 		/* CP MSI status page (cp_msi_rmem) */
 		cp_msi_rmem_reserved: cp-msi-rmem@f6200000 {
 			reg = <0x0 0xf6200000 0x1000>;
 			no-map;
-			status = "disabled";
 		};
 
 		/* CP PKTPROC rings (cp_rmem_1); CP-side base 0x20000000 */
@@ -784,6 +782,13 @@
 		cp2ap-active-gpios = <&gpa7 0 GPIO_ACTIVE_HIGH>;
 		status = "disabled";
 	};
+};
+
+&s2mpu_s0_hsi1 {
+	interrupts = <GIC_SPI 426 IRQ_TYPE_LEVEL_HIGH 0>;
+	built-in-sync;
+	memory-region = <&cp_rmem_reserved>, <&cp_msi_rmem_reserved>;
+	memory-region-names = "ipc", "msi";
 };
 
 &pcie_0 {
