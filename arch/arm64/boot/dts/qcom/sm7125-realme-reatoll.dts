@@ -5,10 +5,9 @@
  * Working: bootloader framebuffer, UFS, USB peripheral, keys, SD card,
  * ramoops, fuel gauge, vibrator, touchscreen, WLED backlight and GPU.
  * The panel is a NT36672C (JDI) on DSI C-PHY (three trios).
- *
- * The camera subsystem (CAMSS/CCI), the sound card (WCD9375 macros and
- * the TFA9874 speaker amp) and the CDSP remoteproc depend on nodes the
- * sm7125 device patch series adds to the base dtsi; they are left out
+ * The camera subsystem (CAMSS/CCI) and the CDSP remoteproc depend on
+ * nodes the sm7125 device patch series adds to the base dtsi; they are
+ * left out of this DT until that series is ported.
  * of this DT until that series is ported.
  */
 
@@ -272,7 +271,36 @@
 		};
 	};
 
+
+	wcd937x: codec {
+		compatible = "qcom,wcd9375-codec";
+
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&wcd_reset_n>;
+		pinctrl-1 = <&wcd_reset_n_sleep>;
+
+		vdd-buck-supply = <&vreg_l15a_1p8>;
+		vdd-rxtx-supply = <&vreg_l10a_1p8>;
+		vdd-px-supply = <&vreg_l10a_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		/* Oplus raises the bias from the reference 1.8 V */
+		qcom,micbias1-microvolt = <2700000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <2700000>;
+		qcom,micbias4-microvolt = <1800000>;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
+	};
 };
+
 
 /*
  * Bootloader-facing QSEECom contract, the stock RMX2061 atoll.dtsi
@@ -716,10 +744,178 @@
 	status = "okay";
 };
 
+/*
+ * The loudspeaker sits behind a TFA9874 smart amplifier. The downstream
+ * (Halium) board file wires the amp to the ADSP's TERTIARY MI2S port:
+ * dai_mi2s2, qcom,msm-dai-q6-mi2s-dev-id = <2> (AFE port 0x1004,
+ * TERTIARY_MI2S_RX) with 2 rx lines, on TLMM gpio63-66 function mi2s_2
+ * (atoll-pinctrl.dtsi mi2s_2_active, applied via the sound node's
+ * cdc_mi2s_2_gpios "aud_active" state). The tfa9874 driver runs it
+ * DSP-less (no speaker protection), so the UCM should keep the speaker
+ * at a moderate level.
+ */
+&i2c5 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	speaker_amp: amplifier@34 {
+		compatible = "nxp,tfa9874";
+		reg = <0x34>;
+
+		reset-gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+
+		#sound-dai-cells = <0>;
+	};
+};
+
 &remoteproc_adsp {
 	memory-region = <&adsp_mem>;
 	firmware-name = "adsp.mbn";
 	status = "okay";
+};
+
+&q6afedai {
+	dai@20 {
+		reg = <TERTIARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+
+	dai@0 {
+		reg = <PRIMARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+
+	dai@113 {
+		reg = <RX_CODEC_DMA_RX_0>;
+	};
+
+	dai@120 {
+		reg = <TX_CODEC_DMA_TX_3>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <0>;
+	};
+
+	dai@1 {
+		reg = <1>;
+	};
+};
+
+&rxmacro {
+	status = "okay";
+};
+
+&txmacro {
+	status = "okay";
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010a00";
+		reg = <0 4>;
+
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010a00";
+		reg = <0 3>;
+
+		qcom,tx-port-mapping = <2 3 4 5>;
+	};
+};
+
+&sound {
+	compatible = "qcom,sm8250-sndcard";
+	model = "Realme-reatoll";
+
+	/* MI2S pins for the TFA9874 speaker amp (primary + tertiary groups) */
+	pinctrl-names = "default";
+	pinctrl-0 = <&pri_mi2s_active>, <&pri_mi2s_mclk_active>, <&ter_mi2s_active>;
+
+	audio-routing =
+		"IN1_HPHL", "HPHL_OUT",
+		"IN2_HPHR", "HPHR_OUT",
+		"AMIC1", "MIC BIAS1",
+		"AMIC2", "MIC BIAS2",
+		"AMIC3", "MIC BIAS3",
+		"TX SWR_ADC0", "ADC1_OUTPUT",
+		"TX SWR_ADC1", "ADC2_OUTPUT";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	wcd-playback-dai-link {
+		link-name = "WCD Playback";
+
+		cpu {
+			sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+		};
+
+		codec {
+			sound-dai = <&wcd937x 0>, <&swr1 0>, <&rxmacro 0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	wcd-capture-dai-link {
+		link-name = "WCD Capture";
+
+		cpu {
+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+		};
+
+		codec {
+			sound-dai = <&wcd937x 1>, <&swr2 0>, <&txmacro 0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	/* Keep the speaker link LAST: probing it first makes the whole card
+	 * fail with -ENODEV before the Q6 components are ready. */
+	speaker-dai-link {
+		link-name = "Tertiary MI2S Playback";
+
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&speaker_amp>;
+		};
+	};
 };
 
 &remoteproc_mpss {
@@ -776,6 +972,19 @@
 	 * Xiaomi SM7125 boards they are not reserved here.
 	 */
 	gpio-reserved-ranges = <0 4>, <59 4>;
+
+	wcd_reset_n: wcd-reset-n-state {
+		pins = "gpio58";
+		function = "gpio";
+		drive-strength = <8>;
+	};
+
+	wcd_reset_n_sleep: wcd-reset-n-sleep-state {
+		pins = "gpio58";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
 
 	pm8008_default: pm8008-default-state {
 		pins = "gpio42";
