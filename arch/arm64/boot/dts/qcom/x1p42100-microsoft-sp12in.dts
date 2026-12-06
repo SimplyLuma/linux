@@ -83,6 +83,13 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		nvmem-cells = <&charge_limit_en>,
+			      <&charge_limit_end>,
+			      <&charge_limit_delta>;
+		nvmem-cell-names = "charge_limit_en",
+				   "charge_limit_end",
+				   "charge_limit_delta";
+
 		/* Right-side upper port */
 		connector@0 {
 			compatible = "usb-c-connector";
