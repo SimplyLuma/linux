@@ -154,6 +154,11 @@ CONFIG_LOCALVERSION="-luma1-reatoll"
 # Touch must work on first boot, before the device kit applies
 CONFIG_TOUCHSCREEN_NT36XXX_SPI=y
 CONFIG_SPI_QCOM_GENI=y
+# evdev built in: the input event layer must exist on first boot, before
+# any device kit can apply. The stock ARM nightly ships CONFIG_INPUT_EVDEV=m
+# without the module, which leaves the port with zero /dev/input nodes and
+# no working input at all (touch, power key) until evdev is provided.
+CONFIG_INPUT_EVDEV=y
 # USB serial console as a module: release boot images carry no debug
 # console; the debug boot image variant loads it in the initramfs
 CONFIG_USB_G_SERIAL=m
