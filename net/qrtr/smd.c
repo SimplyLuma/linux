@@ -78,14 +78,20 @@ static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
 	if (rc)
 		return rc;
 
-	/* Block sending until we have fully opened the channel */
-	guard(mutex)(&qdev->send_lock);
+	/* Block sending until we have fully opened the channel. */
+	scoped_guard(mutex, &qdev->send_lock) {
+		rc = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
+		if (rc)
+			return rc;
 
-	rc = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
-	if (rc)
-		return rc;
+		qdev->channel = rpmsg_dev_open_ept(rpdev, qcom_smd_qrtr_callback, qdev);
+	}
 
-	qdev->channel = rpmsg_dev_open_ept(rpdev, qcom_smd_qrtr_callback, qdev);
+	/*
+	 * The HELLO worker can hold the endpoint lock while waiting for
+	 * send_lock. Drop send_lock before unregistering a failed channel,
+	 * because unregister also needs the endpoint lock.
+	 */
 	if (!qdev->channel) {
 		qrtr_endpoint_unregister(&qdev->ep);
 		return -EREMOTEIO;
