@@ -1079,6 +1079,10 @@
 	pinctrl-names = "default";
 };
 
+&iris {
+        status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };
