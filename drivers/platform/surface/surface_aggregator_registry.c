@@ -51,6 +51,12 @@ static const struct software_node ssam_node_hub_base = {
 	.parent = &ssam_node_root,
 };
 
+/* RTC */
+static const struct software_node ssam_node_rtc = {
+	.name = "ssam:01:01:01:00:00",
+	.parent = &ssam_node_root,
+};
+
 /* AC adapter. */
 static const struct software_node ssam_node_bat_ac = {
 	.name = "ssam:01:02:01:01:01",
@@ -423,6 +429,7 @@ static const struct software_node *ssam_node_group_sp11[] = {
 /* Devices for Surface Pro 12" first edition (ARM/QCOM) */
 static const struct software_node *ssam_node_group_sp12in[] = {
 	&ssam_node_root,
+	&ssam_node_rtc,
 	&ssam_node_hub_kip,
 	&ssam_node_tmp_sensors,
 	&ssam_node_hid_kip_keyboard,
