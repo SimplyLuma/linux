@@ -472,8 +472,10 @@ static int nt36xxx_chip_version_init(struct nt36xxx_ts *ts)
 	do {
 		ret = regmap_raw_read(ts->regmap, ts->mmap[MMAP_MAGIC_NUMBER_0X1F64E_ADDR], buf, 7);
 
-		if (ret)
+		if (ret) {
+			dev_info(ts->dev, "chip id read failed: %d\n", ret);
 			continue;
+		}
 
 		dev_dbg(ts->dev, "%s buf[0]=0x%02X, buf[1]=0x%02X, buf[2]=0x%02X, buf[3]=0x%02X, buf[4]=0x%02X, buf[5]=0x%02X, buf[6]=0x%02X sz=%d\n",
 			__func__, buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], sz);
@@ -1054,18 +1056,25 @@ skip_regulators:
 	/* Initialize mutex for synchronization */
 	mutex_init(&ts->lock);
 
-	/* Check and configure the touch screen chip */
+	/*
+	 * Check and configure the touch screen chip. On the NT36672C
+	 * TDDI the panel's power-on/reset sequence restarts the touch
+	 * core, which then stays dormant (SPI reads return 0xFF) until
+	 * the firmware is (re)downloaded after a panel prepare. When
+	 * this driver is loaded after the panel was already prepared,
+	 * the chip check fails even though the touch hardware is fine.
+	 * Do not make it fatal: fall back to the NT36672C settings
+	 * (hw_crc = 2) and let the panel follower re-download the
+	 * firmware on the next panel prepare.
+	 */
 	ret = nt36xxx_eng_reset_idle(ts);
-	if (ret) {
-		dev_err(dev, "Failed to check chip version\n");
-		return ret;
-	}
+	if (ret)
+		dev_warn(dev, "eng_reset_idle failed (%d), continuing\n", ret);
 
-	/* Set memory maps for the specific chip version */
 	ret = nt36xxx_chip_version_init(ts);
 	if (ret) {
-		dev_err(dev, "Failed to check chip version\n");
-		return ret;
+		dev_warn(dev, "chip version check failed (%d), assuming NT36672C\n", ret);
+		ts->hw_crc = 2;
 	}
 
 	/* Parse the firmware path from the device tree */
