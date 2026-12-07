@@ -899,31 +899,24 @@
 		};
 	};
 
-	/*
-	 * The TFA9874 speaker link stays disabled until an in-tree nxp,tfa9874
-	 * driver lands: the sm8250 card driver waits for every link's codec
-	 * component, and a codec phandle with no driver defers the whole card
-	 * registration forever, so not even the WCD headphone links would come
-	 * up. Re-enable together with the driver, and keep the link LAST:
-	 * probing it first makes the whole card fail with -ENODEV before the Q6
-	 * components are ready.
-	 *
-	 * speaker-dai-link {
-	 * 	link-name = "Tertiary MI2S Playback";
-	 *
-	 * 	cpu {
-	 * 		sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
-	 * 	};
-	 *
-	 * 	platform {
-	 * 		sound-dai = <&q6routing>;
-	 * 	};
-	 *
-	 * 	codec {
-	 * 		sound-dai = <&speaker_amp>;
-	 * 	};
-	 * };
+	/* Keep the speaker link LAST: probing it first makes the whole card
+	 * fail with -ENODEV before the Q6 components are ready.
 	 */
+	speaker-dai-link {
+		link-name = "Tertiary MI2S Playback";
+
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&speaker_amp>;
+		};
+	};
 };
 
 &remoteproc_mpss {
