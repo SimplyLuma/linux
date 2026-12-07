@@ -31,6 +31,7 @@
 #define TFA9874_SYS_CTRL			0x00
 #define TFA9874_SYS_CTRL_PWDN			0
 #define TFA9874_SYS_CTRL_AMPE			3
+#define TFA9874_SYS_CTRL_DCA			4
 #define TFA9874_SYS_CTRL1			0x01
 #define TFA9874_SYS_CTRL1_MANSCONF		2
 #define TFA9874_AUDIO_CTRL			0x02
@@ -194,12 +195,15 @@ static const struct snd_soc_dapm_widget tfa9874_dapm_widgets[] = {
 			    TFA9874_SYS_CTRL_PWDN, 1, NULL, 0),
 	SND_SOC_DAPM_OUT_DRV("AMPE", TFA9874_SYS_CTRL,
 			     TFA9874_SYS_CTRL_AMPE, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY("BOOST", TFA9874_SYS_CTRL,
+				    TFA9874_SYS_CTRL_DCA, 0, NULL, 0),
 	SND_SOC_DAPM_AIF_IN("AIFIN", "HiFi Playback", 0, SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route tfa9874_dapm_routes[] = {
 	{ "OUT", NULL, "AMPE" },
 	{ "AMPE", NULL, "POWER" },
+	{ "AMPE", NULL, "BOOST" },
 	{ "AMPE", NULL, "AIFIN" },
 };
 
