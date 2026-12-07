@@ -171,11 +171,22 @@ static const struct tfa9874_field tfa9874_container_cfg[] = {
 
 static bool tfa9874_volatile_reg(struct device *dev, unsigned int reg)
 {
+	/*
+	 * SYS_CTRL1 holds MANSCONF, which the internal manager consumes
+	 * and self-clears: it must never be served from the register cache
+	 * or re-arming it becomes a no-op after the first power-up.
+	 */
+	if (reg == TFA9874_SYS_CTRL1)
+		return true;
+
 	return reg >= TFA9874_STATUS_FIRST && reg <= TFA9874_STATUS_LAST;
 }
 
 static bool tfa9874_writeable_reg(struct device *dev, unsigned int reg)
 {
+	if (reg == TFA9874_SYS_CTRL1)
+		return true;
+
 	return reg != TFA9874_REVISION && !tfa9874_volatile_reg(dev, reg);
 }
 
@@ -189,10 +200,33 @@ static const struct regmap_config tfa9874_regmap = {
 	.cache_type	= REGCACHE_MAPLE,
 };
 
+static int tfa9874_power_event(struct snd_soc_dapm_widget *w,
+			       struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+
+	/*
+	 * The hardware manager only leaves its wait-for-I2C-settings state
+	 * after MANSCONF is set, and the bit self-clears once consumed.
+	 * Re-arm it on every power-up (while PWDN is still set), like
+	 * probe() does for the first one. Without this every stream after
+	 * the first stays silent: the manager never starts the boost
+	 * converter, even though DAPM and the ADSP graph are all up.
+	 */
+	if (event & SND_SOC_DAPM_PRE_PMU)
+		return snd_soc_component_update_bits(component,
+						   TFA9874_SYS_CTRL1,
+						   BIT(TFA9874_SYS_CTRL1_MANSCONF),
+						   BIT(TFA9874_SYS_CTRL1_MANSCONF));
+
+	return 0;
+}
+
 static const struct snd_soc_dapm_widget tfa9874_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("OUT"),
 	SND_SOC_DAPM_SUPPLY("POWER", TFA9874_SYS_CTRL,
-			    TFA9874_SYS_CTRL_PWDN, 1, NULL, 0),
+			    TFA9874_SYS_CTRL_PWDN, 1, tfa9874_power_event,
+			    SND_SOC_DAPM_PRE_PMU),
 	SND_SOC_DAPM_OUT_DRV("AMPE", TFA9874_SYS_CTRL,
 			     TFA9874_SYS_CTRL_AMPE, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY("BOOST", TFA9874_SYS_CTRL,
