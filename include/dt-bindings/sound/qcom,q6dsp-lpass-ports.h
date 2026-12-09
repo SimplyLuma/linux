@@ -237,6 +237,15 @@
 #define LPASS_HW_MACRO_VOTE		102
 #define LPASS_HW_DCODEC_VOTE		103
 
+/* Techpack LPASS clock ids (names match the q6afe-clocks driver table).
+ * The SM7125 ADSP firmware only accepts these for the LPASS macros.
+ */
+#define LPASS_CLK_ID_TP_VA_CORE_MCLK		0x30B
+#define LPASS_CLK_ID_TP_VA_CORE_NPL_MCLK	0x310
+#define LPASS_CLK_ID_TP_TX_CORE_MCLK		0x30C
+#define LPASS_CLK_ID_TP_TX_CORE_NPL_MCLK	0x30D
+#define LPASS_CLK_ID_TP_RX_CORE_NPL_MCLK	0x30F
+
 #define Q6AFE_MAX_CLK_ID			104
 
 #define LPASS_CLK_ATTRIBUTE_INVALID		0x0
