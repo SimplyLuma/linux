@@ -29,6 +29,7 @@
 #define AFE_PORT_CMD_DEVICE_STOP	0x000100E6
 #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
 #define AFE_SVC_CMD_SET_PARAM		0x000100f3
+#define AFE_SVC_CMD_SET_PARAM_V2	0x000100FC
 #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
 #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
 #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
@@ -984,6 +985,7 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		case AFE_PORT_CMD_DEVICE_STOP:
 		case AFE_PORT_CMD_DEVICE_START:
 		case AFE_SVC_CMD_SET_PARAM:
+		case AFE_SVC_CMD_SET_PARAM_V2:
 			port = q6afe_find_port(afe, hdr->token);
 			if (port) {
 				port->result = *res;
@@ -1196,11 +1198,81 @@ static int q6afe_set_digital_codec_core_clock(struct q6afe_port *port,
 				       sizeof(*cfg));
 }
 
+/*
+ * reatoll port: techpack ADSP firmware compatibility for LPASS clock sets.
+ *
+ * The stock ADSP firmware on this device is driven by the Android audio HAL
+ * with instance-ID support enabled, so it only acts on
+ * AFE_PARAM_ID_CLOCK_SET payloads packed as param_hdr_v3 and sent through
+ * AFE_SVC_CMD_SET_PARAM_V2, exactly like techpack's q6afe_clk_set_params_v2().
+ * The legacy AFE_SVC_CMD_SET_PARAM form is acked but silently ignored by
+ * this firmware. Send both to stay compatible with mainline ADSP firmware.
+ */
+struct afe_param_hdr_v3 {
+	u32 module_id;
+	u16 instance_id;
+	u16 reserved;
+	u32 param_id;
+	u32 param_size;
+};
+
+struct afe_svc_cmd_set_param_v2 {
+	u32 payload_address_lsw;
+	u32 payload_address_msw;
+	u32 mem_map_handle;
+	u32 payload_size;
+	u8 param_data[];
+};
+
+static int q6afe_set_lpass_clock_tp(struct q6afe *afe, struct afe_clk_set *cset)
+{
+	struct afe_svc_cmd_set_param_v2 *param;
+	struct afe_param_hdr_v3 *phdr;
+	struct apr_pkt *pkt;
+	int psize = sizeof(*phdr) + sizeof(*cset);
+	int pkt_size = APR_HDR_SIZE + sizeof(*param) + psize;
+	void *pl;
+	int ret;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	param = p + APR_HDR_SIZE;
+	phdr = p + APR_HDR_SIZE + sizeof(*param);
+	pl = phdr + 1;
+	memcpy(pl, cset, sizeof(*cset));
+
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE),
+					   APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.src_port = 0;
+	pkt->hdr.dest_port = 0;
+	pkt->hdr.token = AFE_CLK_TOKEN;
+	pkt->hdr.opcode = AFE_SVC_CMD_SET_PARAM_V2;
+
+	param->payload_size = psize;
+	phdr->module_id = AFE_MODULE_CLOCK_SET;
+	phdr->instance_id = 0;
+	phdr->reserved = 0;
+	phdr->param_id = AFE_PARAM_ID_CLOCK_SET;
+	phdr->param_size = sizeof(*cset);
+
+	ret = afe_apr_send_pkt(afe, pkt, NULL, AFE_SVC_CMD_SET_PARAM_V2);
+	if (ret)
+		dev_err(afe->dev, "AFE lpass clk tp set failed %d\n");
+
+	return ret;
+}
+
 int q6afe_set_lpass_clock(struct device *dev, int clk_id, int attri,
 			  int clk_root, unsigned int freq)
 {
 	struct q6afe *afe = dev_get_drvdata(dev->parent);
 	struct afe_clk_set cset = {0,};
+	int ret, ret2;
 
 	cset.clk_set_minor_version = AFE_API_VERSION_CLOCK_SET;
 	cset.clk_id = clk_id;
@@ -1209,9 +1281,33 @@ int q6afe_set_lpass_clock(struct device *dev, int clk_id, int attri,
 	cset.clk_root = clk_root;
 	cset.enable = !!freq;
 
-	return q6afe_set_param(afe, NULL, &cset, AFE_PARAM_ID_CLOCK_SET,
-			       AFE_MODULE_CLOCK_SET, sizeof(cset),
-			       AFE_CLK_TOKEN);
+	ret = q6afe_set_param(afe, NULL, &cset, AFE_PARAM_ID_CLOCK_SET,
+			       AFE_MODULE_CLOCK_SET, sizeof(cset), AFE_CLK_TOKEN);
+	ret2 = q6afe_set_lpass_clock_tp(afe, &cset);
+
+	/*
+	 * reatoll port: stock techpack enables the VA NPL clock together with
+	 * the VA core clock (bolero-clk-rsc request_clock_app enables both
+	 * clk[clk_id] and its NPL partner). The mainline sm8250 va_macro has
+	 * no npl clock, so mirror the stock pairing here: AFE clk 0x310
+	 * whenever 0x30B is set.
+	 */
+	if (clk_id == 0x30B) {
+		int ret3, ret4;
+
+		cset.clk_id = 0x310;
+		ret3 = q6afe_set_param(afe, NULL, &cset, AFE_PARAM_ID_CLOCK_SET,
+				       AFE_MODULE_CLOCK_SET, sizeof(cset),
+				       AFE_CLK_TOKEN);
+		ret4 = q6afe_set_lpass_clock_tp(afe, &cset);
+		pr_info_ratelimited("q6afe lpass npl id=0x310 freq=%u v1=%d tp=%d\n",
+				    freq, ret3, ret4);
+	}
+
+	pr_info_ratelimited("q6afe lpass clk id=0x%x freq=%u v1=%d tp=%d\n",
+			    clk_id, freq, ret, ret2);
+
+	return ret && ret2 ? ret2 : 0;
 }
 EXPORT_SYMBOL_GPL(q6afe_set_lpass_clock);
 
