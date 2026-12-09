@@ -263,6 +263,9 @@ struct tx_macro_data {
 	size_t extra_routes_num;
 };
 
+/* reatoll port: SoC DMIC clock lives in the VA macro (lpass-va-macro.c) */
+extern int lpass_va_macro_dmic_clk_ctrl(u32 dmic, bool enable);
+
 struct tx_macro {
 	struct device *dev;
 	const struct tx_macro_data *data;
@@ -286,6 +289,7 @@ struct tx_macro {
 	struct lpass_macro *pds;
 	bool bcs_clk_en;
 	bool clk_failed;
+	int dmic_clk_cnt[4];
 };
 #define to_tx_macro(_hw) container_of(_hw, struct tx_macro, hw)
 
@@ -1418,6 +1422,35 @@ static const struct snd_kcontrol_new tx_aif3_cap_mixer[] = {
 			tx_macro_tx_mixer_get, tx_macro_tx_mixer_put),
 };
 
+static int tx_macro_enable_dmic(struct snd_soc_dapm_widget *w,
+			       struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct tx_macro *tx = snd_soc_component_get_drvdata(component);
+	int dmic = w->shift;
+	int ret = 0;
+
+	if (dmic < 0 || dmic > 7)
+		return -EINVAL;
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		if (tx->dmic_clk_cnt[dmic / 2]++ == 0)
+			ret = lpass_va_macro_dmic_clk_ctrl(dmic, true);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		if (tx->dmic_clk_cnt[dmic / 2] > 0)
+			tx->dmic_clk_cnt[dmic / 2]--;
+		if (tx->dmic_clk_cnt[dmic / 2] == 0)
+			ret = lpass_va_macro_dmic_clk_ctrl(dmic, false);
+		break;
+	default:
+		break;
+	}
+
+	return ret;
+}
+
 static const struct snd_soc_dapm_widget tx_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_AIF_OUT("TX_AIF1 CAP", "TX_AIF1 Capture", 0,
 		SND_SOC_NOPM, TX_MACRO_AIF1_CAP, 0),
@@ -1446,14 +1479,38 @@ static const struct snd_soc_dapm_widget tx_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("TX DMIC MUX6", SND_SOC_NOPM, 4, 0, &tx_dmic6_mux),
 	SND_SOC_DAPM_MUX("TX DMIC MUX7", SND_SOC_NOPM, 4, 0, &tx_dmic7_mux),
 
-	SND_SOC_DAPM_INPUT("TX DMIC0"),
-	SND_SOC_DAPM_INPUT("TX DMIC1"),
-	SND_SOC_DAPM_INPUT("TX DMIC2"),
-	SND_SOC_DAPM_INPUT("TX DMIC3"),
-	SND_SOC_DAPM_INPUT("TX DMIC4"),
-	SND_SOC_DAPM_INPUT("TX DMIC5"),
-	SND_SOC_DAPM_INPUT("TX DMIC6"),
-	SND_SOC_DAPM_INPUT("TX DMIC7"),
+	SND_SOC_DAPM_ADC_E("TX DMIC0", NULL, SND_SOC_NOPM, 0, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC1", NULL, SND_SOC_NOPM, 1, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC2", NULL, SND_SOC_NOPM, 2, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC3", NULL, SND_SOC_NOPM, 3, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC4", NULL, SND_SOC_NOPM, 4, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC5", NULL, SND_SOC_NOPM, 5, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC6", NULL, SND_SOC_NOPM, 6, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC7", NULL, SND_SOC_NOPM, 7, 0,
+			  tx_macro_enable_dmic,
+			  SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_INPUT("TX DMIC0 Pin"),
+	SND_SOC_DAPM_INPUT("TX DMIC1 Pin"),
+	SND_SOC_DAPM_INPUT("TX DMIC2 Pin"),
+	SND_SOC_DAPM_INPUT("TX DMIC3 Pin"),
+	SND_SOC_DAPM_INPUT("TX DMIC4 Pin"),
+	SND_SOC_DAPM_INPUT("TX DMIC5 Pin"),
+	SND_SOC_DAPM_INPUT("TX DMIC6 Pin"),
+	SND_SOC_DAPM_INPUT("TX DMIC7 Pin"),
 
 	SND_SOC_DAPM_MUX_E("TX DEC0 MUX", SND_SOC_NOPM,
 			   TX_MACRO_DEC0, 0,
@@ -1636,6 +1693,14 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
 	{"TX DMIC MUX7", "DMIC5", "TX DMIC5"},
 	{"TX DMIC MUX7", "DMIC6", "TX DMIC6"},
 	{"TX DMIC MUX7", "DMIC7", "TX DMIC7"},
+	{"TX DMIC0", NULL, "TX DMIC0 Pin"},
+	{"TX DMIC1", NULL, "TX DMIC1 Pin"},
+	{"TX DMIC2", NULL, "TX DMIC2 Pin"},
+	{"TX DMIC3", NULL, "TX DMIC3 Pin"},
+	{"TX DMIC4", NULL, "TX DMIC4 Pin"},
+	{"TX DMIC5", NULL, "TX DMIC5 Pin"},
+	{"TX DMIC6", NULL, "TX DMIC6 Pin"},
+	{"TX DMIC7", NULL, "TX DMIC7 Pin"},
 };
 
 /* Controls and routes specific to LPASS <= v9.0.0 */
