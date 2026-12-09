@@ -1231,3 +1231,12 @@
 		monitored-battery = <&battery>;
 	};
 };
+
+/* Do not auto-boot the ADSP at kernel init: the DSP opens the apr_audio_svc
+ * glink channel immediately after handover, racing the kernel-side edge/apr
+ * listener attach; if the DSP loses the race it never retries and audio stays
+ * dead (M2 flake). Started instead by luma-adsp-start.service in sysinit.
+ */
+&remoteproc_adsp {
+	qcom,no-auto-boot;
+};
