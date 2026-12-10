@@ -644,9 +644,6 @@ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
 };
 
 static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
-	{ "INCALL_RECORD_RX",		NULL,		"In-call Record RX" },
-	{ "INCALL_RECORD_TX",		NULL,		"In-call Record TX" },
-	{ "VOICE_PLAYBACK_TX",		NULL,		"In-call Music" },
 
 	{ "CS-Voice Capture Mixer",	"PRI_MI2S_TX",	"PRI_MI2S_TX" },
 	{ "CS-Voice Capture Mixer",	"SEC_MI2S_TX",	"SEC_MI2S_TX" },
