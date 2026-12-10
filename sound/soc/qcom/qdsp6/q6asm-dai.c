@@ -185,10 +185,13 @@ static void event_handler(uint32_t opcode, uint32_t token,
 
 	switch (opcode) {
 	case ASM_CLIENT_EVENT_CMD_RUN_DONE:
+		pr_info_ratelimited("q6asm evt RUN_DONE token=0x%x", token);
 		break;
 	case ASM_CLIENT_EVENT_CMD_EOS_DONE:
+		pr_info_ratelimited("q6asm evt EOS_DONE token=0x%x", token);
 		break;
 	case ASM_CLIENT_EVENT_DATA_WRITE_DONE:
+		pr_info_ratelimited("q6asm evt WRITE_DONE token=0x%x", token);
 		snd_pcm_period_elapsed(substream);
 		break;
 	case ASM_CLIENT_EVENT_DATA_READ_DONE:
@@ -198,7 +201,11 @@ static void event_handler(uint32_t opcode, uint32_t token,
 
 		break;
 	default:
-		break;
+		if (payload)
+			pr_info_ratelimited("q6asm evt opcode=0x%x token=0x%x p0=0x%x", opcode, token, ((u32 *)payload)[0]);
+		else
+			pr_info_ratelimited("q6asm evt opcode=0x%x token=0x%x", opcode, token);
+break;
 	}
 }
 

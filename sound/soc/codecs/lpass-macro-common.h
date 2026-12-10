@@ -32,9 +32,15 @@ enum lpass_codec_version {
 	LPASS_CODEC_VERSION_2_9,
 };
 
+struct clk;
+
 struct lpass_macro {
 	struct device *macro_pd;
 	struct device *dcodec_pd;
+	/* reatoll: LPASS core-hw vote clocks (macro/dcodec), used when the
+	 * DT describes the votes as q6afecc clocks instead of power domains */
+	struct clk *macro_clk;
+	struct clk *dcodec_clk;
 };
 
 struct lpass_macro *lpass_macro_pds_init(struct device *dev);

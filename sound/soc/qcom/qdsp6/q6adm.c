@@ -197,6 +197,7 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 	if (!data->payload_size)
 		return 0;
 
+	pr_info_ratelimited("q6adm rx op=0x%x tok=0x%x r1=0x%x r2=0x%x", hdr->opcode, hdr->token, result->opcode, result->status);
 	copp_idx = (hdr->token) & 0XFF;
 	port_idx = ((hdr->token) >> 16) & 0xFF;
 	if (port_idx < 0 || port_idx >= AFE_MAX_PORTS) {
@@ -250,6 +251,8 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		if (!copp)
 			return 0;
 
+		dev_err(&adev->dev, "DBG copprsp open status=0x%x copp_id=%d port_idx=%d cidx=%d",
+			open->status, open->copp_id, port_idx, copp_idx);
 		if (open->copp_id == INVALID_COPP_ID) {
 			dev_err(&adev->dev, "Invalid coppid rxed %d\n",
 				open->copp_id);

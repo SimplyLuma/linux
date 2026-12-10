@@ -93,6 +93,8 @@
 #define SWRM_MCP_FRAME_CTRL_BANK_ADDR(m)		(0x101C + 0x40 * (m))
 #define SWRM_MCP_FRAME_CTRL_BANK_COL_CTRL_BMSK			GENMASK(2, 0)
 #define SWRM_MCP_FRAME_CTRL_BANK_ROW_CTRL_BMSK			GENMASK(7, 3)
+#define SWRM_MCP_FRAME_CTRL_BANK_SSP_PERIOD_BMSK	GENMASK(23, 16)
+#define SWRM_MCP_FRAME_CTRL_BANK_CLK_DIV_BMSK		GENMASK(10, 8)
 #define SWRM_MCP_BUS_CTRL					0x1044
 #define SWRM_MCP_BUS_CLK_START					BIT(1)
 #define SWRM_MCP_CFG_ADDR					0x1048
@@ -209,6 +211,7 @@ struct qcom_swrm_ctrl {
 	int nports;
 	int cols_index;
 	int rows_index;
+	u32 ssp_period;
 	unsigned long port_mask;
 	u32 intr_mask;
 	u8 rcmd_id;
@@ -1026,6 +1029,13 @@ static int qcom_swrm_pre_bank_switch(struct sdw_bus *bus)
 
 	u32p_replace_bits(&val, ctrl->cols_index, SWRM_MCP_FRAME_CTRL_BANK_COL_CTRL_BMSK);
 	u32p_replace_bits(&val, ctrl->rows_index, SWRM_MCP_FRAME_CTRL_BANK_ROW_CTRL_BMSK);
+	if (ctrl->ssp_period > 1)
+		u32p_replace_bits(&val, ctrl->ssp_period - 1,
+				SWRM_MCP_FRAME_CTRL_BANK_SSP_PERIOD_BMSK);
+	/* vendor swr-mstr-ctrl programs CLK_DIV_VALUE=1 for ch_rate=0 */
+	u32p_replace_bits(&val, 1, SWRM_MCP_FRAME_CTRL_BANK_CLK_DIV_BMSK);
+	pr_info_ratelimited("qsfb bank=%u ssp=%u val=0x%x",
+			bus->params.next_bank, ctrl->ssp_period, val);
 
 	return ctrl->reg_write(ctrl, reg, val);
 }
@@ -1058,6 +1068,8 @@ static int qcom_swrm_transport_params(struct sdw_bus *bus,
 	value = pcfg->off1 << SWRM_DP_PORT_CTRL_OFFSET1_SHFT;
 	value |= pcfg->off2 << SWRM_DP_PORT_CTRL_OFFSET2_SHFT;
 	value |= pcfg->si & 0xff;
+
+	pr_info("qsqt port=%d bank=%d ctrl=0x%x\n", params->port_num, bank, value);
 
 	ret = ctrl->reg_write(ctrl, reg, value);
 	if (ret)
@@ -1296,6 +1308,13 @@ static int qcom_swrm_stream_alloc_ports(struct qcom_swrm_ctrl *ctrl,
 				nports++;
 			}
 		}
+	}
+
+	{
+		int qi;
+		for (qi = 0; qi < nports; qi++)
+			pr_info("qsqa port=%d ch_mask=0x%x\n",
+				 pconfig[qi].num, pconfig[qi].ch_mask);
 	}
 
 	sdw_stream_add_master(&ctrl->bus, &sconfig, pconfig,
@@ -1564,6 +1583,10 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->reg_layout = data->reg_layout;
 	ctrl->rows_index = sdw_find_row_index(data->default_rows);
 	ctrl->cols_index = sdw_find_col_index(data->default_cols);
+	/* vendor swr-mstr programs a frame-sync (SSP) period of
+	 * bus_clk*2/(row*col*4000); register field is period-1 */
+	ctrl->ssp_period = (DEFAULT_CLK_FREQ * 2) /
+		(data->default_rows * data->default_cols * 4000);
 #if IS_REACHABLE(CONFIG_SLIMBUS)
 	if (dev->parent->bus == &slimbus_bus) {
 #else
