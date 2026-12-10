@@ -12,6 +12,7 @@
 #include <linux/bitops.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/fs.h>
 #include <sound/core.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -358,6 +359,30 @@ static struct msm_routing_data *routing_data;
  *
  * Return: Will be an negative on error or a zero on success.
  */
+static int q6routing_adm_topology(int port_id)
+{
+	struct file *fp;
+	char buf[16];
+	loff_t pos = 0;
+	ssize_t rd;
+	u32 topo;
+
+	if (port_id != 113)
+		return NULL_COPP_TOPOLOGY;
+	fp = filp_open("/tmp/adm-topo.txt", O_RDONLY, 0);
+	if (IS_ERR(fp))
+		return NULL_COPP_TOPOLOGY;
+	rd = kernel_read(fp, buf, sizeof(buf) - 1, &pos);
+	filp_close(fp, NULL);
+	if (rd <= 0)
+		return NULL_COPP_TOPOLOGY;
+	buf[rd] = 0;
+	if (kstrtou32(buf, 0, &topo))
+		return NULL_COPP_TOPOLOGY;
+	pr_info("q6routing adm topo override port %d topo 0x%x", port_id, topo);
+	return topo;
+}
+
 int q6routing_stream_open(int fedai_id, int perf_mode,
 			   int stream_id, int stream_type)
 {
@@ -391,7 +416,7 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	session->bits_per_sample = pdata->bits_per_sample;
 
 	payload.num_copps = 0; /* only RX needs to use payload */
-	topology = NULL_COPP_TOPOLOGY;
+	topology = q6routing_adm_topology(session->port_id);
 	copp = q6adm_open(routing_data->dev, session->port_id,
 			      session->path_type, session->sample_rate,
 			      session->channels, topology, perf_mode,
