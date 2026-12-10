@@ -189,10 +189,15 @@ static bool tfa9874_volatile_reg(struct device *dev, unsigned int reg)
 {
 	/*
 	 * SYS_CTRL1 holds MANSCONF, which the internal manager consumes
-	 * and self-clears: it must never be served from the register cache
-	 * or re-arming it becomes a no-op after the first power-up.
+	 * and self-clears, and the KEY registers gate the hidden register
+	 * space, which the chip re-locks after every manager power-up
+	 * cycle (the vendor driver re-writes the unlock before every
+	 * stream): none of them may ever be served from (or skipped by)
+	 * the register cache, or re-arming them becomes a no-op and every
+	 * hidden-register write is silently ignored by the chip.
 	 */
-	if (reg == TFA9874_SYS_CTRL1)
+	if (reg == TFA9874_SYS_CTRL1 || reg == TFA9874_KEY1 ||
+	    reg == TFA9874_MTP_KEY2 || reg == TFA9874_MTP_KEY2_ACK)
 		return true;
 
 	return reg >= TFA9874_STATUS_FIRST && reg <= TFA9874_STATUS_LAST;
@@ -200,7 +205,8 @@ static bool tfa9874_volatile_reg(struct device *dev, unsigned int reg)
 
 static bool tfa9874_writeable_reg(struct device *dev, unsigned int reg)
 {
-	if (reg == TFA9874_SYS_CTRL1)
+	if (reg == TFA9874_SYS_CTRL1 || reg == TFA9874_KEY1 ||
+	    reg == TFA9874_MTP_KEY2 || reg == TFA9874_MTP_KEY2_ACK)
 		return true;
 
 	return reg != TFA9874_REVISION && !tfa9874_volatile_reg(dev, reg);
@@ -264,6 +270,17 @@ static int tfa9874_apply_config(struct tfa9874 *tfa9874)
 	if (ret)
 		return ret;
 
+	/*
+	 * The register cache may already hold these field values from the
+	 * probe-time apply, which would turn the update_bits() calls below
+	 * into cache no-ops right after the init table reset the hardware
+	 * to the raw init values. Drop the cache so every field is read
+	 * back from hardware and physically re-written.
+	 */
+	ret = regcache_drop_region(regmap, 0x00, 0xff);
+	if (ret)
+		return ret;
+	
 	/* Vendor profile configuration (I2S input, boost, current sense) */
 	return tfa9874_write_fields(regmap, tfa9874_container_cfg,
 				    ARRAY_SIZE(tfa9874_container_cfg));
