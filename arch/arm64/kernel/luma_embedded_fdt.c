@@ -148,18 +148,20 @@ static bool __init node_available(const void *fdt, int node)
 }
 
 /* Native OF must remain responsible for its own memory-region bindings.
- * Return 1 for full coverage, 0 for a separate region, and reject a partially
- * conflicting description rather than silently changing native ownership.
+ * If a native reservation contains @pos, return true and set *next to its end
+ * (at most @end). Otherwise return false and set *next to the start of the
+ * first native reservation inside (@pos, @end), or to @end.
  */
-static int __init native_covers(phys_addr_t base, phys_addr_t size)
+static bool __init native_span(phys_addr_t pos, phys_addr_t end,
+			       phys_addr_t *next)
 {
 	const void *fdt = initial_boot_params;
 	int parent = fdt_path_offset(fdt, "/reserved-memory");
 	int ac, sc, node;
-	bool overlap = false;
 
+	*next = end;
 	if (parent < 0)
-		return 0;
+		return false;
 	ac = fdt_address_cells(fdt, parent);
 	sc = fdt_size_cells(fdt, parent);
 	if (ac < 1 || ac > 2 || sc < 1 || sc > 2)
@@ -184,20 +186,29 @@ static int __init native_covers(phys_addr_t base, phys_addr_t size)
 				continue;
 			if (start + bytes < start)
 				panic("Luma FDT: native reservation overflow");
-			if (base >= start && base + size <= start + bytes)
-				return 1;
-			if (base < start + bytes && start < base + size)
-				overlap = true;
+			if (start <= pos && pos < start + bytes) {
+				*next = min(start + bytes, end);
+				return true;
+			}
+			if (start > pos && start < *next)
+				*next = start;
 		}
 	}
-	return overlap ? -ERANGE : 0;
+	return false;
 }
 
+/*
+ * Keep a firmware reservation. The parts a native reservation describes stay
+ * with native OF (it owns their no-map/reusable flags); only the rest is
+ * reserved here, so a firmware block that is larger than its native
+ * counterpart is still fully protected.
+ */
 static bool __init protect_range(phys_addr_t base, phys_addr_t size, bool nomap)
 {
 	phys_addr_t kernel_start = __pa_symbol(_text);
 	phys_addr_t kernel_end = __pa_symbol(_end);
-	int covered, ret;
+	phys_addr_t end, pos, next;
+	bool covered = false, added = false;
 
 	if (!size)
 		return false;
@@ -208,16 +219,22 @@ static bool __init protect_range(phys_addr_t base, phys_addr_t size, bool nomap)
 		return false;
 	if (base < kernel_end && kernel_start < base + size)
 		panic("Luma FDT: firmware reservation overlaps kernel");
-	covered = native_covers(base, size);
-	if (covered < 0)
-		panic("Luma FDT: conflicting firmware/native reservations");
-	if (covered)
-		return false;
 
-	ret = nomap ? memblock_mark_nomap(base, size) : memblock_reserve(base, size);
-	if (ret)
-		panic("Luma FDT: cannot retain firmware reservation");
-	return true;
+	end = base + size;
+	for (pos = base; pos < end; pos = next) {
+		if (native_span(pos, end, &next)) {
+			covered = true;
+			continue;
+		}
+		if (nomap ? memblock_mark_nomap(pos, next - pos) :
+			    memblock_reserve(pos, next - pos))
+			panic("Luma FDT: cannot retain firmware reservation");
+		added = true;
+	}
+	if (covered && added)
+		pr_warn("Luma FDT: firmware reservation %pa+%pa is only partly native, retained the rest\n",
+			&base, &size);
+	return added;
 }
 
 /*
