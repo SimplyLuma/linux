@@ -6,6 +6,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -367,7 +368,6 @@ static const struct component_ops dma_component_ops = {
 };
 
 /* DECON0 GLOBAL_CON, see regs-decon-zuma.h. */
-#define QUIESCE_DECON0_MAIN	0x19470000
 #define QUIESCE_GLOBAL_CON	0x0020
 #define QUIESCE_DECON_EN_F	BIT(0)
 #define QUIESCE_DECON_EN	BIT(1)
@@ -391,9 +391,14 @@ MODULE_PARM_DESC(quiesce_boot_decon,
  * pm_runtime_get_suppliers() -- and with it __sysmmu_enable() -- before .probe
  * is entered. Quiescing inside the probe is 100ms too late, which is exactly
  * what the first version of this patch did.
+ *
+ * Only when the DT has an enabled zuma DECON: this kernel boots other boards
+ * too, and a zuma board without a DPU keeps scanning out the bootloader's
+ * framebuffer (simple-framebuffer) from this same DECON.
  */
 void dpu_dma_quiesce_boot_decon(void)
 {
+	struct device_node *np;
 	void __iomem *main;
 	u32 val;
 	int ret;
@@ -401,7 +406,15 @@ void dpu_dma_quiesce_boot_decon(void)
 	if (!quiesce_boot_decon)
 		return;
 
-	main = ioremap(QUIESCE_DECON0_MAIN, 0x100);
+	np = of_find_compatible_node(NULL, NULL, "google,zuma-decon");
+	if (!np)
+		return;
+	if (!of_device_is_available(np)) {
+		of_node_put(np);
+		return;
+	}
+	main = of_iomap(np, 0);	/* "main" */
+	of_node_put(np);
 	if (!main) {
 		pr_warn("exynos-dpu: quiesce: cannot map DECON0\n");
 		return;
