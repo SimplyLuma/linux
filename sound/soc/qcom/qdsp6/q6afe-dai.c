@@ -370,6 +370,7 @@ static int q6dma_hw_params(struct snd_pcm_substream *substream,
 static void q6afe_dai_shutdown(struct snd_pcm_substream *substream,
 				struct snd_soc_dai *dai)
 {
+	pr_info_ratelimited("q6afe_dai_shutdown id=0x%x", dai->id);
 	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	int rc;
 
@@ -389,6 +390,8 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 {
 	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	int rc;
+
+	pr_info_ratelimited("q6afe_dai_prepare id=0x%x started=%d", dai->id, dai_data->is_port_started[dai->id]);
 
 	if (dai_data->is_port_started[dai->id]) {
 		/* stop the port and restart with new port config */
