@@ -12,6 +12,7 @@
 #include <dt-bindings/sound/qcom,q6voice.h>
 
 / {
+	chassis-type = "handset";
 	qcom,board-id = <34 0>;
 
 	vreg_wide_ldo_avdd2: regulator-wide-ldo-avdd2 {
