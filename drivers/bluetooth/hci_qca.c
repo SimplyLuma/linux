@@ -70,6 +70,15 @@
 /* max retry count when init fails */
 #define MAX_INIT_RETRIES 3
 
+/* A controller that raises a hardware error this soon after every setup
+ * is not going to recover by being crashed and set up again. Stop
+ * reopening it after this many errors in a row. The window leaves room
+ * for a memory dump the controller starts on its own, which can take up
+ * to MEMDUMP_TIMEOUT before the error reaches qca_hw_error().
+ */
+#define QCA_HW_ERROR_AFTER_SETUP	(MEMDUMP_TIMEOUT + msecs_to_jiffies(2000))
+#define QCA_MAX_HW_ERRORS_AFTER_SETUP	3
+
 /* Controller dump header */
 #define QCA_SSR_DUMP_HANDLE		0x0108
 #define QCA_DUMP_PACKET_SIZE		255
@@ -175,6 +184,8 @@ struct qca_data {
 
 	u16 fw_version;
 	u16 controller_id;
+	unsigned long setup_done;	/* jiffies when qca_setup() succeeded */
+	u8 hw_errors_after_setup;
 	/* For debugging purpose */
 	u64 ibs_sent_wacks;
 	u64 ibs_sent_slps;
@@ -1637,6 +1648,12 @@ static void qca_hw_error(struct hci_dev *hdev, u8 code)
 
 	set_bit(QCA_SSR_TRIGGERED, &qca->flags);
 	set_bit(QCA_HW_ERROR_EVENT, &qca->flags);
+
+	if (time_before(jiffies, qca->setup_done + QCA_HW_ERROR_AFTER_SETUP))
+		qca->hw_errors_after_setup++;
+	else
+		qca->hw_errors_after_setup = 0;
+
 	bt_dev_info(hdev, "mem_dump_status: %d", qca->memdump_state);
 
 	if (qca->memdump_state == QCA_MEMDUMP_IDLE) {
@@ -1941,6 +1958,18 @@ static int qca_setup(struct hci_uart *hu)
 	if (hu->serdev)
 		qcadev = serdev_device_get_drvdata(hu->serdev);
 
+	/* hci_error_reset() reopens the device after every hardware error
+	 * with no limit. Fail this open instead and leave the controller
+	 * powered off; the next power on from userspace starts counting
+	 * again.
+	 */
+	if (qca->hw_errors_after_setup >= QCA_MAX_HW_ERRORS_AFTER_SETUP) {
+		bt_dev_err(hdev, "hardware error right after setup %u times in a row, not setting up again until the next power on",
+			   qca->hw_errors_after_setup);
+		qca->hw_errors_after_setup = 0;
+		return -EIO;
+	}
+
 	ret = qca_check_speeds(hu);
 	if (ret)
 		return ret;
@@ -2116,6 +2145,7 @@ out:
 	qca->fw_version = le16_to_cpu(ver.patch_ver);
 	qca->controller_id = le16_to_cpu(ver.rom_ver);
 	hci_devcd_register(hdev, hci_coredump_qca, qca_dmp_hdr, NULL);
+	qca->setup_done = jiffies;
 
 	return ret;
 }
