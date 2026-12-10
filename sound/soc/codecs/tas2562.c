@@ -1120,6 +1120,13 @@ static int tas2562_dac_event(struct snd_soc_dapm_widget *w,
 		tas2562_apply_volume(tas2562);
 		tas2562->dac_powered = true;
 		ret = tas2562_update_pwr_ctrl(tas2562);
+		/*
+		 * The part has just left software shutdown into mute. Give the
+		 * class-D stage and its bias time to settle before anything
+		 * unmutes it; the unmute used to follow within microseconds.
+		 */
+		if (ret >= 0)
+			usleep_range(15000, 20000);
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 		tas2562->dac_powered = false;
@@ -1350,6 +1357,8 @@ static const struct snd_soc_dai_ops tas2562_surya_dai_ops = {
 	.set_fmt	= tas2562_set_dai_fmt,
 	.set_tdm_slot	= tas2562_set_dai_tdm_slot,
 	.mute_stream	= tas2562_mute,
+	/* unmute when the stream's data starts, not at prepare */
+	.mute_unmute_on_trigger = 1,
 	.no_capture_mute = 1,
 };
 
