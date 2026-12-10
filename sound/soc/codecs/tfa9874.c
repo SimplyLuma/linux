@@ -13,7 +13,16 @@
  * driver (tfa_init.c, tfa9874_specific()). The TDM/I2S interface and the
  * boost/current-sense configuration are transcribed from the vendor
  * profile container shipped on the Realme 6 Pro (RMX2061):
- * /vendor/firmware/tfa98xx.cnt.
+ * /vendor/firmware/tfa98xx.cnt (device list + MUSIC_48000 profile).
+ *
+ * The internal hardware manager re-checks the full register configuration
+ * every time it powers up (MANSCONF): if the TDM source map, slot routing
+ * or boost settings do not match what it expects, it raises TDMLUTER /
+ * TDMERR and silently falls back to its wait-for-settings state about
+ * 150-260 ms into the stream (audible as a burst followed by silence).
+ * The vendor driver therefore rewrites the whole configuration before
+ * every stream (tfaRunStartup); this driver does the same from the
+ * POWER widget PRE_PMU event.
  *
  * Copyright (C) 2026 Davide Ariel Rossolato
  * Register sequences Copyright (C) 2014-2020 NXP Semiconductors
@@ -51,7 +60,7 @@
 
 #define TFA9874_TDM_CFG0			0x20
 #define TFA9874_TDM_CFG0_TDME			4
-#define TFA9874_TDM_CFG0_TDMMODE			5
+#define TFA9874_TDM_CFG0_TDMMODE		5
 #define TFA9874_TDM_CFG0_TDMNBCK_MSK		GENMASK(15, 12)
 #define TFA9874_TDM_CFG1			0x21
 #define TFA9874_TDM_CFG1_TDMSLOTS_MSK		GENMASK(3, 0)
@@ -59,7 +68,7 @@
 #define TFA9874_TDM_CFG2			0x22
 #define TFA9874_TDM_CFG2_TDMSSIZE_MSK		GENMASK(6, 2)
 #define TFA9874_TDM_CFG3			0x23
-#define TFA9874_TDM_CFG3_TDMSPKE			0
+#define TFA9874_TDM_CFG3_TDMSPKE		0
 #define TFA9874_TDM_CFG3_TDMCSE			3
 #define TFA9874_TDM_CFG3_TDMVSE			4
 #define TFA9874_TDM_CFG6			0x26
@@ -68,14 +77,15 @@
 #define TFA9874_TDM_CFG7			0x27
 #define TFA9874_TDM_CFG7_TDMVSS_MSK		GENMASK(3, 0)
 
-struct tfa9874 {
-	struct regmap *regmap;
-};
-
 struct tfa9874_rev {
 	unsigned int rev;
 	const struct reg_sequence *init;
 	unsigned int num_init;
+};
+
+struct tfa9874 {
+	struct regmap *regmap;
+	const struct tfa9874_rev *rev;
 };
 
 struct tfa9874_field {
@@ -122,51 +132,57 @@ static const struct tfa9874_rev tfa9874_revs[] = {
 
 /*
  * Bitfield values taken from the vendor profile container shipped on the
- * Realme 6 Pro (tfa98xx.cnt, profile MUSIC_48000). These are the settings
- * the stock amplifier configuration runs with, including the I2S input
- * framing (16-bit slots, speaker audio in slot 1) and the boost/current
- * sense tuning.
+ * Realme 6 Pro (tfa98xx.cnt): the device register list plus the bitfield
+ * items of the device list and the MUSIC_48000 profile, in the order the
+ * vendor driver writes them (tfaContWriteRegsDev/tfaContWriteRegsProf).
+ * These are the settings the stock amplifier configuration runs with:
+ * 16-bit I2S slots with the speaker audio in slot 0, current-sense
+ * feedback in slot 1, and the boost/current-sense tuning. Verified live
+ * (session 44): with these values the internal manager stays engaged
+ * (no TDMLUTER/TDMERR) and playback is sustained.
  */
 static const struct tfa9874_field tfa9874_container_cfg[] = {
 	/* TDM/I2S interface */
-	{ 0x02, 0x07e0, 0x0020 },	/* FRACTDEL = 1 */
-	{ 0x20, 0xf000, 0xf000 },	/* TDMNBCK = 15 */
+	{ 0x20, 0xf000, 0x0000 },	/* TDMNBCK = 0 */
 	{ 0x21, 0x01f0, 0x00f0 },	/* TDMSLLN = 15 */
-	{ 0x21, 0x000f, 0x0001 },	/* TDMSLOTS = 1 */
-	{ 0x22, 0x007c, 0x0004 },	/* TDMSSIZE = 1 */
+	{ 0x22, 0x007c, 0x003c },	/* TDMSSIZE = 15 */
+	{ 0x21, 0x000f, 0x0001 },	/* TDMSLOTS = 1 (2 slots) */
 	{ 0x23, 0x0008, 0x0008 },	/* TDMCSE = 1 */
-	{ 0x23, 0x0010, 0x0000 },	/* TDMVSE = 0 */
-	{ 0x26, 0x000f, 0x0001 },	/* TDMSPKS = 1 */
-	{ 0x26, 0xf000, 0x0000 },	/* TDMCSS = 0 */
-	{ 0x27, 0x000f, 0x0002 },	/* TDMVSS = 2 */
-	{ 0x61, 0x003c, 0x0028 },	/* TDMDCG = 10 */
-	{ 0x68, 0x0007, 0x0001 },	/* TDMSRCMAP = 1 */
-	{ 0x68, 0x0018, 0x0010 },	/* TDMSRCAS = 2 */
+	{ 0x23, 0x0010, 0x0010 },	/* TDMVSE = 1 */
+	{ 0x26, 0x000f, 0x0000 },	/* TDMSPKS = 0 */
+	{ 0x26, 0xf000, 0x1000 },	/* TDMCSS = 1 */
+	{ 0x27, 0x000f, 0x0000 },	/* TDMVSS = 0 */
+	{ 0x68, 0x0007, 0x0002 },	/* TDMSRCMAP = 2 */
+	{ 0x68, 0x0018, 0x0008 },	/* TDMSRCAS = 1 */
 	{ 0x68, 0x0060, 0x0040 },	/* TDMSRCBS = 2 */
+	{ 0x02, 0x07e0, 0x02c0 },	/* FRACTDEL = 22 */
+	{ 0x61, 0x03c0, 0x0180 },	/* TDMSPKG = 6 */
+	{ 0x61, 0x003c, 0x003c },	/* TDMDCG = 15 */
 	/* boost converter */
-	{ 0x66, 0x0001, 0x0001 },	/* dcdc pfm 20 kHz limit */
-	{ 0x70, 0x0080, 0x0000 },	/* DCCV = 0 */
-	{ 0x70, 0x0078, 0x0048 },	/* DCMCC = 9 */
-	{ 0x74, 0x0008, 0x0000 },	/* DCTRACK = 0 */
-	{ 0x74, 0x03e0, 0x0100 },	/* DCTRIP = 16 */
-	{ 0x74, 0x3e00, 0x0000 },	/* DCHOLD = 0 */
-	{ 0x74, 0x8000, 0x8000 },	/* ignore voutcomp86 */
-	{ 0x75, 0x3e00, 0x1300 },	/* DCTRIPT = 19 */
-	{ 0x76, 0xfe00, 0x6000 },	/* DCVOS = 12 */
+	{ 0x64, 0xc000, 0x4000 },	/* LPM1MODE = 1 */
+	{ 0x74, 0x0008, 0x0008 },	/* DCTRACK = 1 */
+	{ 0x74, 0x03e0, 0x00a0 },	/* DCTRIP = 10 */
+	{ 0x74, 0x3e00, 0x1000 },	/* DCHOLD = 8 */
+	{ 0x74, 0x8000, 0x0000 },	/* voutcomp86 = 0 */
+	{ 0x75, 0x3e00, 0x1000 },	/* DCTRIPT = 16 */
+	{ 0x76, 0xfe00, 0x6600 },	/* DCVOS = 51 */
+	{ 0x70, 0x0180, 0x0180 },	/* DCCV = 3 */
+	{ 0x70, 0x0078, 0x0060 },	/* DCMCC = 12 */
+	{ 0x66, 0x0001, 0x0000 },	/* dcdc pfm limit = 0 */
 	{ 0xc4, 0x2000, 0x0000 },	/* test bst ocp = 0 */
 	/* current/voltage sense */
 	{ 0x58, 0x03e0, 0x0010 },	/* pwm delay = 1 */
 	{ 0x6f, 0x0380, 0x0080 },	/* pwms clip lvl = 1 */
 	{ 0x6f, 0x0020, 0x0020 },	/* enbl cursense comp */
-	{ 0x83, 0x003f, 0x001c },	/* cs ktemp = 28 */
-	{ 0x83, 0x07c0, 0x00c0 },	/* cs ktemp2 = 3 */
-	{ 0x84, 0x07c0, 0x0020 },	/* cs adc offset = 1 */
-	{ 0x85, 0x0002, 0x0000 },	/* cs classd tran skip = 0 */
-	{ 0x88, 0x0003, 0x0000 },	/* volsense pwm sel = 0 */
+	{ 0x83, 0x003f, 0x0015 },	/* cs ktemp = 21 */
+	{ 0x83, 0x07c0, 0x0700 },	/* cs ktemp2 = 28 */
+	{ 0x84, 0x07c0, 0x0080 },	/* cs adc offset = 4 */
+	{ 0x85, 0x0002, 0x0002 },	/* cs classd tran skip = 1 */
+	{ 0x88, 0x0003, 0x0002 },	/* volsense pwm sel = 2 */
 	{ 0x8f, 0x0001, 0x0000 },	/* enbl vs adc = 0 */
-	{ 0xf8, 0xe000, 0xc000 },	/* temp gain = 6 */
-	{ 0xf8, 0x03c0, 0x03c0 },	/* temp offset = 15 */
-	{ 0x64, 0xc000, 0x4000 },	/* lpm1 mode = 1 */
+	{ 0xf8, 0xe000, 0x6000 },	/* temp gain = 3 */
+	/* profile MUSIC_48000 */
+	{ 0x62, 0xc000, 0x0000 },	/* LNMODE = 0 */
 };
 
 static bool tfa9874_volatile_reg(struct device *dev, unsigned int reg)
@@ -200,24 +216,85 @@ static const struct regmap_config tfa9874_regmap = {
 	.cache_type	= REGCACHE_MAPLE,
 };
 
+static int tfa9874_write_fields(struct regmap *regmap,
+				const struct tfa9874_field *fields,
+				unsigned int num_fields)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < num_fields; i++) {
+		ret = regmap_update_bits(regmap, fields[i].reg,
+					 fields[i].mask, fields[i].val);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+/*
+ * Rewrite the complete vendor configuration: key unlock, die revision
+ * power-on corrections, then the container device/profile bitfields.
+ * The vendor driver does this before every stream (tfaRunStartup) and
+ * the hardware manager re-validates the result at every power-up, so
+ * this must run before MANSCONF is re-armed.
+ */
+static int tfa9874_apply_config(struct tfa9874 *tfa9874)
+{
+	struct regmap *regmap = tfa9874->regmap;
+	int ret;
+
+	/* Unlock the hidden registers and the MTP key */
+	ret = regmap_write(regmap, TFA9874_KEY1, TFA9874_KEY1_UNLOCK);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(regmap, TFA9874_MTP_KEY2, TFA9874_MTP_KEY2_UNLOCK);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(regmap, TFA9874_MTP_KEY2_ACK, TFA9874_MTP_KEY2_UNLOCK);
+	if (ret)
+		return ret;
+
+	/* Per die revision power-on corrections */
+	ret = regmap_multi_reg_write(regmap, tfa9874->rev->init,
+				     tfa9874->rev->num_init);
+	if (ret)
+		return ret;
+
+	/* Vendor profile configuration (I2S input, boost, current sense) */
+	return tfa9874_write_fields(regmap, tfa9874_container_cfg,
+				    ARRAY_SIZE(tfa9874_container_cfg));
+}
+
 static int tfa9874_power_event(struct snd_soc_dapm_widget *w,
 			       struct snd_kcontrol *kcontrol, int event)
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct tfa9874 *tfa9874 = snd_soc_component_get_drvdata(component);
 
 	/*
 	 * The hardware manager only leaves its wait-for-I2C-settings state
 	 * after MANSCONF is set, and the bit self-clears once consumed.
-	 * Re-arm it on every power-up (while PWDN is still set), like
-	 * probe() does for the first one. Without this every stream after
-	 * the first stays silent: the manager never starts the boost
-	 * converter, even though DAPM and the ADSP graph are all up.
+	 * Re-write the full vendor configuration and re-arm MANSCONF on
+	 * every power-up (while PWDN is still set), like the vendor
+	 * tfaRunStartup() does. Without the full re-write the manager
+	 * fails its TDM LUT check shortly after engaging and the speaker
+	 * falls silent a fraction of a second into the stream.
 	 */
-	if (event & SND_SOC_DAPM_PRE_PMU)
+	if (event & SND_SOC_DAPM_PRE_PMU) {
+		int ret = tfa9874_apply_config(tfa9874);
+
+		if (ret)
+			return ret;
+
 		return snd_soc_component_update_bits(component,
 						   TFA9874_SYS_CTRL1,
 						   BIT(TFA9874_SYS_CTRL1_MANSCONF),
 						   BIT(TFA9874_SYS_CTRL1_MANSCONF));
+	}
 
 	return 0;
 }
@@ -230,7 +307,7 @@ static const struct snd_soc_dapm_widget tfa9874_dapm_widgets[] = {
 	SND_SOC_DAPM_OUT_DRV("AMPE", TFA9874_SYS_CTRL,
 			     TFA9874_SYS_CTRL_AMPE, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY("BOOST", TFA9874_SYS_CTRL,
-				    TFA9874_SYS_CTRL_DCA, 0, NULL, 0),
+			    TFA9874_SYS_CTRL_DCA, 0, NULL, 0),
 	SND_SOC_DAPM_AIF_IN("AIFIN", "HiFi Playback", 0, SND_SOC_NOPM, 0, 0),
 };
 
@@ -320,48 +397,12 @@ static struct snd_soc_dai_driver tfa9874_dai = {
 	.ops = &tfa9874_dai_ops,
 };
 
-static int tfa9874_write_fields(struct regmap *regmap,
-				const struct tfa9874_field *fields,
-				unsigned int num_fields)
+static int tfa9874_init(struct tfa9874 *tfa9874)
 {
-	unsigned int i;
+	struct regmap *regmap = tfa9874->regmap;
 	int ret;
 
-	for (i = 0; i < num_fields; i++) {
-		ret = regmap_update_bits(regmap, fields[i].reg,
-					 fields[i].mask, fields[i].val);
-		if (ret)
-			return ret;
-	}
-
-	return 0;
-}
-
-static int tfa9874_init(struct regmap *regmap, const struct tfa9874_rev *rev)
-{
-	int ret;
-
-	/* Unlock the hidden registers and the MTP key */
-	ret = regmap_write(regmap, TFA9874_KEY1, TFA9874_KEY1_UNLOCK);
-	if (ret)
-		return ret;
-
-	ret = regmap_write(regmap, TFA9874_MTP_KEY2, TFA9874_MTP_KEY2_UNLOCK);
-	if (ret)
-		return ret;
-
-	ret = regmap_write(regmap, TFA9874_MTP_KEY2_ACK, TFA9874_MTP_KEY2_UNLOCK);
-	if (ret)
-		return ret;
-
-	/* Per die revision power-on corrections */
-	ret = regmap_multi_reg_write(regmap, rev->init, rev->num_init);
-	if (ret)
-		return ret;
-
-	/* Vendor profile configuration (I2S input, boost, current sense) */
-	ret = tfa9874_write_fields(regmap, tfa9874_container_cfg,
-				   ARRAY_SIZE(tfa9874_container_cfg));
+	ret = tfa9874_apply_config(tfa9874);
 	if (ret)
 		return ret;
 
@@ -450,9 +491,11 @@ static int tfa9874_i2c_probe(struct i2c_client *i2c)
 				     "Unsupported die revision 0x%04x\n",
 				     revision);
 
+	tfa9874->rev = rev;
+
 	dev_info(dev, "TFA9874 die revision 0x%04x\n", revision);
 
-	ret = tfa9874_init(tfa9874->regmap, rev);
+	ret = tfa9874_init(tfa9874);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to initialize device\n");
 
@@ -485,4 +528,3 @@ module_i2c_driver(tfa9874_i2c_driver);
 MODULE_DESCRIPTION("ASoC NXP TFA9874 (TFA2, DSP-less) amplifier driver");
 MODULE_AUTHOR("Davide Ariel Rossolato <arielrossolato@gmail.com>");
 MODULE_LICENSE("GPL");
-
