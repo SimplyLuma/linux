@@ -85,7 +85,7 @@ int wcd937x_sdw_hw_params(struct wcd937x_sdw_priv *wcd,
 {
 	struct sdw_port_config port_config[WCD937X_MAX_SWR_PORTS];
 	unsigned long ch_mask;
-	int i, j;
+	int i, j, ret;
 
 	wcd->sconfig.ch_count = 1;
 	wcd->active_ports = 0;
@@ -106,9 +106,16 @@ int wcd937x_sdw_hw_params(struct wcd937x_sdw_priv *wcd,
 	wcd->sconfig.direction = wcd->is_tx ? SDW_DATA_DIR_TX : SDW_DATA_DIR_RX;
 	wcd->sconfig.type = SDW_STREAM_PCM;
 
-	return sdw_stream_add_slave(wcd->sdev, &wcd->sconfig,
+	for (i = 0; i < wcd->active_ports; i++)
+		pr_info("w9pc port=%d ch_mask=0x%x\n",
+			 port_config[i].num, port_config[i].ch_mask);
+
+	pr_info("w9sdw hw_params tx=%d ports=%d sruntime=%px", wcd->is_tx, wcd->active_ports, wcd->sruntime);
+	ret = sdw_stream_add_slave(wcd->sdev, &wcd->sconfig,
 				    &port_config[0], wcd->active_ports,
 				    wcd->sruntime);
+	pr_info("w9sdw add_slave ret=%d", ret);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(wcd937x_sdw_hw_params);
 
