@@ -8,6 +8,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/power/power_on_reason.h>
 #include <linux/reboot.h>
 #include <linux/reboot-mode.h>
 #include <linux/regmap.h>
@@ -19,12 +20,32 @@
 
 #define NO_REASON_SHIFT			0
 
+#define GEN2_PON_REASON1		0xc0
+
+struct qcom_pon_data {
+	long reason_shift;
+	unsigned int pon_reason1;	/* 0: no PON_REASON1 register known */
+};
+
 struct qcom_pon {
 	struct device *dev;
 	struct regmap *regmap;
 	u32 baseaddr;
 	struct reboot_mode_driver reboot_mode;
 	long reason_shift;
+	const char *power_on_reason;
+};
+
+/* PON_REASON1 bits, indexed by bit number */
+static const char * const qcom_pon_reasons[] = {
+	POWER_ON_REASON_HARD_RESET,
+	POWER_ON_REASON_SMPL,
+	POWER_ON_REASON_RTC,
+	POWER_ON_REASON_DC_CHARGER,
+	POWER_ON_REASON_USB_CHARGER,
+	POWER_ON_REASON_SECONDARY_PMIC,
+	POWER_ON_REASON_CABLE,
+	POWER_ON_REASON_PWR_KEY,
 };
 
 static int qcom_pon_reboot_mode_write(struct reboot_mode_driver *reboot,
@@ -44,10 +65,39 @@ static int qcom_pon_reboot_mode_write(struct reboot_mode_driver *reboot,
 	return ret;
 }
 
+static ssize_t power_on_reason_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct qcom_pon *pon = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n", pon->power_on_reason);
+}
+static DEVICE_ATTR_RO(power_on_reason);
+
+static struct attribute *qcom_pon_attrs[] = {
+	&dev_attr_power_on_reason.attr,
+	NULL
+};
+
+static umode_t qcom_pon_attr_is_visible(struct kobject *kobj,
+					struct attribute *attr, int n)
+{
+	struct qcom_pon *pon = dev_get_drvdata(kobj_to_dev(kobj));
+
+	return pon->power_on_reason ? attr->mode : 0;
+}
+
+static const struct attribute_group qcom_pon_group = {
+	.attrs = qcom_pon_attrs,
+	.is_visible = qcom_pon_attr_is_visible,
+};
+__ATTRIBUTE_GROUPS(qcom_pon);
+
 static int qcom_pon_probe(struct platform_device *pdev)
 {
+	const struct qcom_pon_data *data;
 	struct qcom_pon *pon;
-	long reason_shift;
+	unsigned int val;
 	int error;
 
 	pon = devm_kzalloc(&pdev->dev, sizeof(*pon), GFP_KERNEL);
@@ -67,11 +117,29 @@ static int qcom_pon_probe(struct platform_device *pdev)
 	if (error)
 		return error;
 
-	reason_shift = (long)of_device_get_match_data(&pdev->dev);
+	data = of_device_get_match_data(&pdev->dev);
 
-	if (reason_shift != NO_REASON_SHIFT) {
+	/*
+	 * The register holds the reason for the last power-on until the next
+	 * one. If several bits are set, report the highest, so that a key
+	 * press wins over a charger that was also present.
+	 */
+	if (data->pon_reason1) {
+		error = regmap_read(pon->regmap,
+				    pon->baseaddr + data->pon_reason1, &val);
+		if (error) {
+			dev_warn(&pdev->dev, "failed to read power-on reason: %d\n",
+				 error);
+			val = 0;
+		}
+		val &= 0xff;
+		pon->power_on_reason = val ? qcom_pon_reasons[fls(val) - 1] :
+					     POWER_ON_REASON_UNKNOWN;
+	}
+
+	if (data->reason_shift != NO_REASON_SHIFT) {
 		pon->reboot_mode.dev = &pdev->dev;
-		pon->reason_shift = reason_shift;
+		pon->reason_shift = data->reason_shift;
 		pon->reboot_mode.write = qcom_pon_reboot_mode_write;
 		error = devm_reboot_mode_register(&pdev->dev, &pon->reboot_mode);
 		if (error) {
@@ -85,12 +153,29 @@ static int qcom_pon_probe(struct platform_device *pdev)
 	return devm_of_platform_populate(&pdev->dev);
 }
 
+static const struct qcom_pon_data pm8916_pon_data = {
+	.reason_shift = GEN1_REASON_SHIFT,
+};
+
+static const struct qcom_pon_data pm8941_pon_data = {
+	.reason_shift = NO_REASON_SHIFT,
+};
+
+static const struct qcom_pon_data pm8998_pon_data = {
+	.reason_shift = GEN2_REASON_SHIFT,
+	.pon_reason1 = GEN2_PON_REASON1,
+};
+
+static const struct qcom_pon_data pmk8350_pon_data = {
+	.reason_shift = GEN2_REASON_SHIFT,
+};
+
 static const struct of_device_id qcom_pon_id_table[] = {
-	{ .compatible = "qcom,pm8916-pon", .data = (void *)GEN1_REASON_SHIFT },
-	{ .compatible = "qcom,pm8941-pon", .data = (void *)NO_REASON_SHIFT },
-	{ .compatible = "qcom,pms405-pon", .data = (void *)GEN1_REASON_SHIFT },
-	{ .compatible = "qcom,pm8998-pon", .data = (void *)GEN2_REASON_SHIFT },
-	{ .compatible = "qcom,pmk8350-pon", .data = (void *)GEN2_REASON_SHIFT },
+	{ .compatible = "qcom,pm8916-pon", .data = &pm8916_pon_data },
+	{ .compatible = "qcom,pm8941-pon", .data = &pm8941_pon_data },
+	{ .compatible = "qcom,pms405-pon", .data = &pm8916_pon_data },
+	{ .compatible = "qcom,pm8998-pon", .data = &pm8998_pon_data },
+	{ .compatible = "qcom,pmk8350-pon", .data = &pmk8350_pon_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, qcom_pon_id_table);
@@ -100,6 +185,7 @@ static struct platform_driver qcom_pon_driver = {
 	.driver = {
 		.name = "qcom-pon",
 		.of_match_table = qcom_pon_id_table,
+		.dev_groups = qcom_pon_groups,
 	},
 };
 module_platform_driver(qcom_pon_driver);
