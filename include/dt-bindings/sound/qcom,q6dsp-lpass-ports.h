@@ -152,6 +152,10 @@
 #define LPI_MI2S_TX_4		146
 #define SENARY_MI2S_RX		147
 #define SENARY_MI2S_TX		148
+/* The voice services' pseudo ports: a call's recording, and sound played into its uplink */
+#define INCALL_RECORD_RX		149
+#define INCALL_RECORD_TX		150
+#define VOICE_PLAYBACK_TX		151
 
 #define LPASS_CLK_ID_PRI_MI2S_IBIT	1
 #define LPASS_CLK_ID_PRI_MI2S_EBIT	2
