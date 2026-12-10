@@ -494,6 +494,10 @@ static int q6asm_dai_open(struct snd_soc_component *component,
 		runtime->dma_bytes = q6asm_dai_hardware_capture.buffer_bytes_max;
 	}
 
+	/* 24-bit samples come out garbled in both directions on sm7150. */
+	if (q6dsp_is_sm7150())
+		runtime->hw.formats = SNDRV_PCM_FMTBIT_S16_LE;
+
 	if (pdata->sid < 0)
 		prtd->phys = substream->dma_buffer.addr;
 	else
