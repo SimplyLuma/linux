@@ -6,6 +6,7 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/platform_device.h>
+#include <linux/fs.h>
 #include <linux/pm_runtime.h>
 #include <linux/clk.h>
 #include <sound/soc.h>
@@ -419,7 +420,7 @@
 #define CDC_RX_DSD1_CFG2			(0x0F8C)
 #define RX_MAX_OFFSET				(0x0F8C)
 
-#define MCLK_FREQ		19200000
+#define MCLK_FREQ		22579200
 
 #define RX_MACRO_RATES (SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |\
 			SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000 |\
@@ -667,6 +668,9 @@ struct rx_macro {
 	struct clk *fsgen;
 	struct clk_hw hw;
 	bool clk_failed;
+	void __iomem *muxsel;
+	struct clk *tx_core_clk;
+	struct clk *tx_npl_clk;
 };
 #define to_rx_macro(_hw) container_of(_hw, struct rx_macro, hw)
 
@@ -2037,6 +2041,21 @@ static void rx_macro_mclk_enable(struct rx_macro *rx, bool mclk_enable)
 
 	if (mclk_enable) {
 		if (rx->rx_mclk_users == 0) {
+			if (rx->tx_core_clk && rx->tx_npl_clk) {
+				clk_prepare_enable(rx->tx_core_clk);
+				clk_prepare_enable(rx->tx_npl_clk);
+			}
+			if (rx->muxsel) {
+				struct file *ms0 = filp_open("/tmp/rxm-muxsel0", O_RDONLY, 0);
+				u32 msval = 1;
+
+				if (!IS_ERR(ms0)) {
+					filp_close(ms0, NULL);
+					msval = 0;
+				}
+				iowrite32(msval, rx->muxsel);
+				pr_info_ratelimited("rxm muxsel: %u", msval);
+			}
 			regmap_update_bits(regmap, CDC_RX_CLK_RST_CTRL_MCLK_CONTROL,
 					   CDC_RX_CLK_MCLK_EN_MASK |
 					   CDC_RX_CLK_MCLK2_EN_MASK,
@@ -2059,6 +2078,14 @@ static void rx_macro_mclk_enable(struct rx_macro *rx, bool mclk_enable)
 		}
 		rx->rx_mclk_users--;
 		if (rx->rx_mclk_users == 0) {
+			if (rx->tx_core_clk && rx->tx_npl_clk) {
+				clk_disable_unprepare(rx->tx_npl_clk);
+				clk_disable_unprepare(rx->tx_core_clk);
+				if (rx->muxsel)
+					iowrite32(0x0, rx->muxsel);
+			} else if (rx->muxsel) {
+				iowrite32(0x0, rx->muxsel);
+			}
 			regmap_update_bits(regmap, CDC_RX_CLK_RST_CTRL_FS_CNT_CONTROL,
 					   CDC_RX_FS_MCLK_CNT_EN_MASK, 0x0);
 			regmap_update_bits(regmap, CDC_RX_CLK_RST_CTRL_FS_CNT_CONTROL,
@@ -3864,7 +3891,34 @@ static int rx_macro_probe(struct platform_device *pdev)
 
 	rx->dev = dev;
 
-	/* set MCLK and NPL rates */
+	/* atoll: RX mclk mode muxsel, vendor atoll-audio-overlay.dtsi
+	* qcom,rx_mclk_mode_muxsel = <0x627240D8>. Mainline never programs
+	* it; without this write the RX macro mclk stays muxed off the
+	* techpack ADSP clock tree and the CDC DMA RX never runs.
+	*/
+	rx->muxsel = ioremap(0x627240D8, 4);
+
+	/* atoll 48k path: vendor bolero routes the TX macro mclk
+	 * (q6afecc techpack 0x30C/0x30D @ 19.2MHz) into the RX macro;
+	 * muxsel=1 (native 0x30E @ 22.5792MHz) is used for 44.1k only.
+	 */
+	struct device_node *txnp;
+
+	txnp = of_find_compatible_node(NULL, NULL,
+		"qcom,sm8250-lpass-tx-macro");
+	if (txnp) {
+		rx->tx_core_clk = of_clk_get(txnp, 0);
+		rx->tx_npl_clk = of_clk_get(txnp, 1);
+		of_node_put(txnp);
+	}
+	if (IS_ERR_OR_NULL(rx->tx_core_clk))
+		rx->tx_core_clk = NULL;
+	if (IS_ERR_OR_NULL(rx->tx_npl_clk))
+		rx->tx_npl_clk = NULL;
+	dev_info(rx->dev, "rxm tx path clks: core=%px npl=%px",
+		rx->tx_core_clk, rx->tx_npl_clk);
+
+/* set MCLK and NPL rates */
 	clk_set_rate(rx->mclk, MCLK_FREQ);
 	clk_set_rate(rx->npl, MCLK_FREQ);
 
