@@ -928,8 +928,17 @@
 	};
 };
 
+/* Do not auto-boot the modem at kernel init (session 52): without
+ * qrtr_smd loaded there is no QRTR transport, so the modem cannot reach
+ * rmtfs/EFS, its init stalls and the DOG watchdog fires a fatal crash
+ * ~40 s in (dog_hal_common.c:173). luma-modem-bringup.sh v3 loads
+ * qrtr_smd first (modem offline = safe window) and starts the modem with
+ * rmtfs/tqftpserv serving: EFS mounts immediately, no crash, no
+ * crash/restart storm that could wedge glink.
+ */
 &remoteproc_mpss {
 	firmware-name = "modem.mbn";
+	qcom,no-auto-boot;
 	status = "okay";
 };
 
