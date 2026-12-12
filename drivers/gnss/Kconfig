@@ -13,6 +13,15 @@ menuconfig GNSS
 
 if GNSS
 
+config GNSS_BCM47765_SPI
+	tristate "Broadcom BCM47765 SPI receiver"
+	depends on SPI && GPIOLIB
+	help
+	  Say Y or M here for the Broadcom BCM47765 GNSS receiver on SPI,
+	  as fitted to the Pixel 8 Pro. The driver exposes the receiver's
+	  native Broadcom stream; patch download and the receiver protocol
+	  are left to userspace.
+
 config GNSS_SERIAL
 	tristate
 
