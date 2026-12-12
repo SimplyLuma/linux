@@ -50,6 +50,14 @@ config AD525X_DPOT_SPI
 	  To compile this driver as a module, choose M here: the
 	  module will be called ad525x_dpot-spi.
 
+config GOODIX_FP_TEE
+	tristate "Goodix fingerprint sensor driven by a trusted app"
+	depends on OF && GPIOLIB
+	help
+	  Powers and resets a Goodix fingerprint sensor whose SPI bus belongs
+	  to the secure world, and passes its interrupt to userspace through
+	  /dev/goodix_fp, for phones such as the Realme 6 Pro.
+
 config DUMMY_IRQ
 	tristate "Dummy IRQ handler"
 	help
