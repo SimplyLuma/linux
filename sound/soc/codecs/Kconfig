@@ -2292,6 +2292,15 @@ config SND_SOC_TFA989X
 	  Note that the driver currently bypasses the built-in "CoolFlux DSP"
 	  and does not support (hardware) volume control.
 
+config SND_SOC_TFA9874
+	tristate "NXP TFA9874 (TFA2, DSP-less) amplifier"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for the NXP TFA9874 (TFA2 family, N1C0 die) class-D
+	  speaker amplifier. The driver bypasses the built-in "CoolFlux DSP"
+	  and does not support (hardware) volume control or speaker protection.
+
 config SND_SOC_TLV320ADC3XXX
 	tristate "Texas Instruments TLV320ADC3001/3101 audio ADC"
 	depends on I2C

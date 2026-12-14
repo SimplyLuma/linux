@@ -508,6 +508,8 @@ enum wcd937x_rx_sdw_ports {
 	WCD937X_MAX_SWR_PORTS = WCD937X_DSD_PORT,
 };
 
+#include <linux/workqueue.h>
+
 struct wcd937x_priv;
 struct wcd937x_sdw_priv {
 	struct sdw_slave *sdev;
@@ -523,6 +525,9 @@ struct wcd937x_sdw_priv {
 	struct wcd937x_priv *wcd937x;
 	struct irq_domain *slave_irq;
 	struct regmap *regmap;
+	/* Adds the component once probe() has returned (see there). */
+	struct work_struct add_work;
+	bool added;
 };
 
 #if IS_ENABLED(CONFIG_SND_SOC_WCD937X_SDW)

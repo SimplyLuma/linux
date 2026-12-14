@@ -147,6 +147,18 @@ config QCOM_RMTFS_MEM
 	  purpose of exchanging sector-data between the remote filesystem
 	  service and its clients.
 
+config QCOM_OPLUS_SENSOR_DEVINFO
+	tristate "Oplus sensor devinfo SMEM publisher"
+	depends on QCOM_SMEM
+	help
+	  Oplus phones describe their fitted sensor chips in an
+	  "oplus,sensor-devinfo" DT node. The stock kernel copies that
+	  description into SMEM item 130, which the ADSP sensor firmware
+	  reads before it probes its physical sensor drivers. Left
+	  zeroed, the firmware starts no accelerometer, gyroscope or
+	  magnetometer. Say m if the board ships an oplus,sensor-devinfo
+	  node; the module must load before the ADSP remoteproc.
+
 	  Say y here if you intend to boot the modem remoteproc.
 
 config QCOM_RPM_MASTER_STATS
@@ -208,6 +220,14 @@ config QCOM_SMP2P
 	help
 	  Say yes here to support the Qualcomm Shared Memory Point to Point
 	  protocol.
+
+config QCOM_SMP2P_SLEEPSTATE
+	tristate "Qualcomm SMP2P sleep state"
+	depends on QCOM_SMP2P
+	help
+	  Tell a remote processor, such as the ADSP's sensor framework, over
+	  SMP2P when the system suspends and resumes, and let its sensors wake
+	  the system.
 
 config QCOM_SMSM
 	tristate "Qualcomm Shared Memory State Machine"

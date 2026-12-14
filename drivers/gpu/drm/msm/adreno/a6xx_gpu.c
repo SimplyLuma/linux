@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/atomic.h>
 /* Copyright (c) 2017-2019 The Linux Foundation. All rights reserved. */
 
 
@@ -1179,12 +1180,21 @@ static int hw_init(struct msm_gpu *gpu)
 	unsigned int i;
 	int ret;
 
+
 	if (!adreno_has_gmu_wrapper(adreno_gpu)) {
+		/*
+		 * If the last runtime resume failed the GMU is powered
+		 * down: touching GMU/GPU registers wedges the SoC.
+		 */
+		if (a6xx_gpu->gmu_dead) {
+			return -ENODEV;
+		}
 		/* Make sure the GMU keeps the GPU on while we set it up */
 		ret = a6xx_gmu_set_oob(&a6xx_gpu->gmu, GMU_OOB_GPU_SET);
 		if (ret)
 			return ret;
 	}
+
 
 	/* Clear GBIF halt in case GX domain was not collapsed */
 	if (adreno_is_a619_holi(adreno_gpu)) {
@@ -1515,6 +1525,7 @@ out:
 	if (adreno_has_gmu_wrapper(adreno_gpu))
 		return ret;
 
+
 	/* Last step - yield the ringbuffer */
 	a7xx_preempt_start(gpu);
 
@@ -1564,6 +1575,18 @@ static void a6xx_recover(struct msm_gpu *gpu)
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
 	int active_submits;
+	int ret;
+	bool bcm_dance_gpu, bcm_dance_gmu;
+
+	/*
+	 * If a previous recovery could not resume the GMU it is
+	 * powered down: every register access would wedge the SoC.
+	 * Do not touch anything until a resume succeeds.
+	 */
+	if (a6xx_gpu->gmu_dead) {
+		DRM_DEV_ERROR(&gpu->pdev->dev, "recover skipped: GMU dead\n");
+		return;
+	}
 
 	adreno_dump_info(gpu);
 
@@ -1604,31 +1627,68 @@ static void a6xx_recover(struct msm_gpu *gpu)
 		a6xx_gpu_sw_reset(gpu, false);
 	}
 
+	/* bcm rec-dance-a: lift userspace PM pin so cx can collapse */
+	bcm_dance_gpu = !gpu->pdev->dev.power.runtime_auto;
+	bcm_dance_gmu = !gmu->dev->power.runtime_auto;
+	if (bcm_dance_gpu)
+		pm_runtime_allow(&gpu->pdev->dev);
+	if (bcm_dance_gmu)
+		pm_runtime_allow(gmu->dev);
+
 	reinit_completion(&gmu->pd_gate);
 	dev_pm_genpd_add_notifier(gmu->cxpd, &gmu->pd_nb);
 	dev_pm_genpd_synced_poweroff(gmu->cxpd);
 
 	/* Drop the rpm refcount from active submits */
-	if (active_submits)
+	if (active_submits) {
 		pm_runtime_put(&gpu->pdev->dev);
+	}
 
 	/* And the final one from recover worker */
 	pm_runtime_put_sync(&gpu->pdev->dev);
 
-	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000)))
-		DRM_DEV_ERROR(&gpu->pdev->dev, "cx gdsc didn't collapse\n");
+	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000))) {
+		struct device *gd = &gpu->pdev->dev;
+
+		DRM_DEV_ERROR(gd,
+			"cx gdsc didn't collapse: gpu(cnt=%d st=%d) gmu(cnt=%d st=%d) asub=%d\n",
+			atomic_read(&gd->power.usage_count), gd->power.runtime_status,
+			atomic_read(&gmu->dev->power.usage_count),
+			gmu->dev->power.runtime_status, active_submits);
+	}
 
 	dev_pm_genpd_remove_notifier(gmu->cxpd);
 
 	pm_runtime_use_autosuspend(&gpu->pdev->dev);
 
-	if (active_submits)
+	if (active_submits) {
 		pm_runtime_get(&gpu->pdev->dev);
+	}
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
+	ret = pm_runtime_get_sync(&gpu->pdev->dev);
+	if (bcm_dance_gpu)
+		pm_runtime_forbid(&gpu->pdev->dev);
+	if (bcm_dance_gmu)
+		pm_runtime_forbid(gmu->dev);
 
 	gpu->active_submits = active_submits;
 	mutex_unlock(&gpu->active_lock);
+
+	/*
+	 * If the resume failed the GMU is powered down: touching
+	 * GPU/GMU registers would wedge the SoC.  Keep the GPU
+	 * hung; the next successful resume + hw_init will revive it.
+	 */
+	if (ret < 0) {
+		DRM_DEV_ERROR(&gpu->pdev->dev,
+			"recovery resume failed %d, GPU stays hung\n", ret);
+		if (a6xx_gpu->gmu_dead && !gpu->pdev->dev.power.disable_depth) {
+			/* Sticky: never toggle the poisoned CX domain again */
+			pm_runtime_disable(&gpu->pdev->dev);
+			pm_runtime_disable(gmu->dev);
+		}
+		return;
+	}
 
 	msm_gpu_hw_init(gpu);
 	a6xx_gpu->hung = false;
@@ -2133,6 +2193,7 @@ static int a6xx_gmu_pm_resume(struct msm_gpu *gpu)
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	int ret;
 
+
 	gpu->needs_hw_init = true;
 
 	trace_msm_gpu_resume(0);
@@ -2140,6 +2201,7 @@ static int a6xx_gmu_pm_resume(struct msm_gpu *gpu)
 	mutex_lock(&a6xx_gpu->gmu.lock);
 	ret = a6xx_gmu_resume(a6xx_gpu);
 	mutex_unlock(&a6xx_gpu->gmu.lock);
+	a6xx_gpu->gmu_dead = !!ret;
 	if (ret)
 		return ret;
 
@@ -2220,6 +2282,7 @@ static int a6xx_gmu_pm_suspend(struct msm_gpu *gpu)
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	int i, ret;
 
+
 	trace_msm_gpu_suspend(0);
 
 	a6xx_llc_deactivate(a6xx_gpu);
@@ -2231,6 +2294,27 @@ static int a6xx_gmu_pm_suspend(struct msm_gpu *gpu)
 	mutex_unlock(&a6xx_gpu->gmu.lock);
 	if (ret)
 		return ret;
+
+	if (a6xx_gpu->gmu.slum_fault) {
+		/* Idle slumber fault recovery: the stop path just powered
+		 * everything off, so a fresh GMU boot on the next resume
+		 * is safe (proven on this hw). */
+		a6xx_gpu->gmu.slum_fault = false;
+		a6xx_gpu->gmu.fw_faulted = false;
+	}
+	/* Fail-forever policy (sm7125, deliberate): once the CM3 has
+	 * faulted, any GMU restart attempt (even after a suspend that
+	 * looks clean) can wedge the SoC bus in the BOOT_SLUMBER OOB
+	 * handshake and reboot the whole phone (observed both via stuck
+	 * SPTPRAC and via a half-failed restart + corrupted runtime PM
+	 * state). Suspend therefore does NOT clear fw_faulted/gmu_dead
+	 * here - only the recoverable idle-slum_fault path above clears
+	 * its flags. The GPU stays dead until reboot; the system
+	 * survives. Do not turn this into a clear without a SoC-wedge
+	 * reproduction test. */
+	if (a6xx_gpu->gmu.fw_faulted || a6xx_gpu->gmu_dead) {
+		/* intentionally nothing to do at suspend time */
+	}
 
 	if (a6xx_gpu->shadow_bo)
 		for (i = 0; i < gpu->nr_rings; i++)
@@ -2249,6 +2333,8 @@ static int a6xx_pm_suspend(struct msm_gpu *gpu)
 	int i;
 
 	trace_msm_gpu_suspend(0);
+
+	DRM_DEV_ERROR(&gpu->pdev->dev, "a6xx_pm_suspend enter\n");
 
 	a6xx_llc_deactivate(a6xx_gpu);
 
@@ -2330,6 +2416,9 @@ static u64 a6xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
 
 	/* 19.2MHz */
 	*out_sample_rate = 19200000;
+
+	if (a6xx_gpu->gmu.fw_faulted)
+		return 0;
 
 	busy_cycles = gmu_read64(&a6xx_gpu->gmu,
 			REG_A6XX_GMU_CX_GMU_POWER_COUNTER_XOCLK_0_L,

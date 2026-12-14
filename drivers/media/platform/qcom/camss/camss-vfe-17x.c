@@ -174,6 +174,58 @@
 #define VFE_BUS_WM_FRAME_INC(n)			(0x2258 + (n) * 0x100)
 #define VFE_BUS_WM_BURST_LIMIT(n)		(0x225c + (n) * 0x100)
 
+void vfe_evt_log(u8 ev, u8 wm, u32 a, u32 b, u32 c, u32 d);
+int nomidrup = 1;
+
+struct vfe_evt_dbg { u64 ts; u8 ev; u8 wm; u32 a; u32 b; u32 c; u32 d; };
+static struct vfe_evt_dbg vfe_evts[96];
+static atomic_t vfe_evt_i = ATOMIC_INIT(0);
+static u32 ev_s0c[32];
+static u32 ev_s1c[32];
+static u32 ev_b0c[32];
+static u32 ev_b1c[32];
+static u32 ev_b2c[32];
+static u32 ev_last10[4];
+static u64 ev_lastdone;
+static u64 ev_lastgap;
+static int ev_had_frame;
+
+void vfe_evt_touch(void)
+{
+ev_lastdone = ktime_get_ns();
+ev_lastgap = 0;
+ev_had_frame = 0;
+}
+static struct work_struct vfe_hard_work;
+static struct vfe_device *vfe_hard_vfe;
+static atomic_t vfe_hard_pending = ATOMIC_INIT(0);
+static atomic_t ev_stallcnt = ATOMIC_INIT(0);
+static atomic_t ev_work_inited = ATOMIC_INIT(0);
+static void vfe_hard_recover(struct work_struct *w);
+
+
+
+void vfe_evt_log(u8 ev, u8 wm, u32 a, u32 b, u32 c, u32 d)
+{
+int idx;
+if (ev == 10) {
+if (ev_last10[0] == a && ev_last10[1] == b && ev_last10[2] == c && ev_last10[3] == d)
+return;
+ev_last10[0] = a;
+ev_last10[1] = b;
+ev_last10[2] = c;
+ev_last10[3] = d;
+}
+idx = atomic_inc_return(&vfe_evt_i) & 95;
+vfe_evts[idx].ts = ktime_get_ns();
+vfe_evts[idx].ev = ev;
+vfe_evts[idx].wm = wm;
+vfe_evts[idx].a = a;
+vfe_evts[idx].b = b;
+vfe_evts[idx].c = c;
+vfe_evts[idx].d = d;
+}
+
 static inline void vfe_reg_set(struct vfe_device *vfe, u32 reg, u32 set_bits)
 {
 	u32 bits = readl_relaxed(vfe->base + reg);
@@ -267,6 +319,7 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
 	vfe->reg_update |= REG_UPDATE_RDI(line_id);
+vfe_evt_log(7, line_id, vfe->reg_update, 0, 0, 0);
 
 	/* Enforce ordering between previous reg writes and reg update */
 	wmb();
@@ -342,6 +395,66 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 		writel_relaxed(vfe_bus_status[i], vfe->base + VFE_BUS_IRQ_CLEAR(i));
 	}
 
+{
+int bi;
+u32 mb;
+for (bi = 0; bi < 32; bi++) {
+mb = 1u << bi;
+if (status0 & mb)
+ev_s0c[bi]++;
+if (status1 & mb)
+ev_s1c[bi]++;
+if (vfe_bus_status[0] & mb)
+ev_b0c[bi]++;
+if (vfe_bus_status[1] & mb)
+ev_b1c[bi]++;
+if (vfe->res->line_num > 2 && (vfe_bus_status[2] & mb))
+ev_b2c[bi]++;
+}
+{
+if (status1)
+pr_info("VFEDBG S1IRQ s1=%08x viol=%08x x80=%08x rdicfg0=%08x wm0s0=%08x wm0s1=%08x", status1, readl_relaxed(vfe->base + 0x07c), readl_relaxed(vfe->base + 0x080), readl_relaxed(vfe->base + 0x46c), readl_relaxed(vfe->base + 0x2200 + vfe->line[0].output.wm_idx[0] * 0x100), readl_relaxed(vfe->base + 0x2204 + vfe->line[0].output.wm_idx[0] * 0x100));
+u64 noww = ktime_get_ns();
+vfe_evt_log(10, 0, status0, status1, vfe_bus_status[0], vfe_bus_status[1]);
+if (ev_lastdone && noww - ev_lastdone > (ev_lastgap * 3 > 100000000ULL ? (ev_lastgap * 3 < 400000000ULL ? ev_lastgap * 3 : 400000000ULL) : 100000000ULL) &&
+    vfe->line[0].output.state == VFE_OUTPUT_ON &&
+    vfe->line[0].output.gen2.active_num > 0) {
+struct vfe_line *wline = &vfe->line[0];
+struct vfe_output *wout = &wline->output;
+unsigned long wflags;
+spin_lock_irqsave(&vfe->output_lock, wflags);
+if (wout->buf[0]) {
+vfe_wm_stop(vfe, wout->wm_idx[0]);
+vfe_wm_start(vfe, wout->wm_idx[0], wline);
+vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[0]->addr[0], wline);
+vfe_reg_update(vfe, 0);
+if (wout->buf[1]) {
+vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[1]->addr[0], wline);
+vfe_reg_update(vfe, 0);
+}
+pr_info("VFEDBG WEDGE viol=%08x x80=%08x s1=%08x x74=%08x wm1=%08x", readl_relaxed(vfe->base + 0x07c), readl_relaxed(vfe->base + 0x080), status1, readl_relaxed(vfe->base + 0x074), readl_relaxed(vfe->base + 0x2204 + wout->wm_idx[0] * 0x100));
+pr_info("VFEDBG STALL RECOVERY wm=%d after %llums active=%d pend=%d", wout->wm_idx[0], (noww - ev_lastdone) / 1000000, wout->gen2.active_num, !list_empty(&wout->pending_bufs));
+vfe_evt_log(11, 0, wout->gen2.active_num, wout->buf[0] ? wout->buf[0]->addr[0] : 0, wout->buf[1] ? wout->buf[1]->addr[0] : 0, 0);
+ev_lastdone = noww;
+ev_lastgap = 0;
+if (ev_had_frame && (!list_empty(&wout->pending_bufs) || atomic_inc_return(&ev_stallcnt) >= 3)) {
+if (!atomic_read(&ev_work_inited)) {
+atomic_set(&ev_work_inited, 1);
+INIT_WORK(&vfe_hard_work, vfe_hard_recover);
+}
+if (!atomic_xchg(&vfe_hard_pending, 1)) {
+vfe_hard_vfe = vfe;
+schedule_work(&vfe_hard_work);
+}
+}
+
+}
+spin_unlock_irqrestore(&vfe->output_lock, wflags);
+}
+}
+
+}
+
 	/* Enforce ordering between IRQ reading and interpretation */
 	wmb();
 
@@ -364,9 +477,8 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 			vfe->isr_ops.comp_done(vfe, i);
 
 	for (wm = 0; wm < MSM_VFE_IMAGE_MASTERS_NUM; wm++)
-		if (status0 & BIT(9))
-			if (vfe_bus_status[1] & STATUS1_WM_CLIENT_BUF_DONE(wm))
-				vfe->isr_ops.wm_done(vfe, wm);
+		if (vfe_bus_status[1] & STATUS1_WM_CLIENT_BUF_DONE(wm))
+			vfe->isr_ops.wm_done(vfe, wm);
 
 	return IRQ_HANDLED;
 }
@@ -433,6 +545,7 @@ static int vfe_enable(struct vfe_line *line)
 	struct vfe_device *vfe = to_vfe(line);
 	int ret;
 
+	pr_info("VFEDBG vfe_enable enter line=%d vfe=%d", line->id, vfe->id);
 	mutex_lock(&vfe->stream_lock);
 
 	if (!vfe->stream_count)
@@ -491,6 +604,7 @@ static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 	vfe->res->hw_ops->reg_update_clear(vfe, line_id);
 
 	output = &vfe->line[line_id].output;
+vfe_evt_log(8, line_id, output->wait_reg_update, vfe->reg_update, 0, 0);
 
 	if (output->wait_reg_update) {
 		output->wait_reg_update = 0;
@@ -517,6 +631,7 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
 	if (vfe->wm_output_map[wm] == VFE_LINE_NONE) {
+vfe_evt_log(4, wm, 1, 0, 0, 0);
 		dev_err_ratelimited(vfe->camss->dev,
 				    "Received wm done for unmapped index\n");
 		goto out_unlock;
@@ -524,7 +639,13 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	output = &vfe->line[vfe->wm_output_map[wm]].output;
 
 	ready_buf = output->buf[0];
+vfe_evt_log(1, wm, output->sequence, output->gen2.active_num, ready_buf ? 1 : 0, output->state);
+if (ev_lastdone)
+ev_lastgap = ktime_get_ns() - ev_lastdone;
+ev_lastdone = ktime_get_ns();
+ev_had_frame = 1;
 	if (!ready_buf) {
+vfe_evt_log(4, wm, 0, 0, output->state, 0);
 		dev_err_ratelimited(vfe->camss->dev,
 				    "Missing ready buf %d!\n", output->state);
 		goto out_unlock;
@@ -540,10 +661,13 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 
 	output->buf[index] = vfe_buf_get_pending(output);
 
-	if (output->buf[index])
-		vfe_wm_update(vfe, output->wm_idx[0], output->buf[index]->addr[0], line);
-	else
-		output->gen2.active_num--;
+if (output->buf[index]) {
+vfe_evt_log(2, wm, index, output->buf[index]->addr[0], output->gen2.active_num, 0);
+vfe_wm_update(vfe, output->wm_idx[0], output->buf[index]->addr[0], line);
+} else {
+vfe_evt_log(3, wm, index, 0, output->gen2.active_num - 1, 0);
+output->gen2.active_num--;
+}
 
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
@@ -569,11 +693,114 @@ static const struct camss_video_ops vfe_video_ops_170 = {
 	.flush_buffers = vfe_flush_buffers,
 };
 
+struct vfe_device *dbg_vfes[8];
+static u32 dbg_vfe_dummy;
+
 static void vfe_subdev_init(struct device *dev, struct vfe_device *vfe)
 {
 	vfe->isr_ops = vfe_isr_ops_170;
 	vfe->video_ops = vfe_video_ops_170;
+	dbg_vfes[vfe->id & 7] = vfe;
+	pr_info("VFEDBG subdev_init id=%d vfe=%px dev=%px", vfe->id, vfe, dev);
 }
+
+
+static int vfe_dbg_dump(const char *val, const struct kernel_param *kp)
+{
+	struct vfe_device *vfe;
+	int wm, i, n = 0, id;
+
+	for (id = 0; id < 8; id++) {
+		vfe = dbg_vfes[id];
+		if (!vfe) {
+			pr_info("VFEDBG slot%d empty", id);
+			continue;
+		}
+		pr_info("VFEDBG slot%d vfe=%px base=%px power=%d stream=%d was_streaming=%d",
+			id, vfe, vfe->base, vfe->power_count, vfe->stream_count, vfe->was_streaming);
+		for (i = 0; i < vfe->res->line_num; i++)
+			pr_info("VFEDBG slot%d line%d state=%d active=%d wm0=%d seq=%u",
+				id, i, vfe->line[i].output.state,
+				vfe->line[i].output.gen2.active_num,
+				vfe->line[i].output.wm_idx[0],
+				vfe->line[i].output.sequence);
+		if (!vfe->base)
+			continue;
+		if (vfe->power_count <= 0 && vfe->stream_count <= 0)
+			continue;
+
+		pr_info("VFEDBG vfe%d ver=0x%08x irq_cmd=0x%08x mask0=0x%08x mask1=0x%08x status0=0x%08x status1=0x%08x viol=0x%08x",
+			id,
+			readl_relaxed(vfe->base + 0x0),
+			readl_relaxed(vfe->base + 0x58),
+			readl_relaxed(vfe->base + 0x5c),
+			readl_relaxed(vfe->base + 0x60),
+			readl_relaxed(vfe->base + 0x6c),
+			readl_relaxed(vfe->base + 0x70),
+			readl_relaxed(vfe->base + 0x7c));
+		for (i = 0; i < 3; i++)
+			pr_info("VFEDBG vfe%d bus_irq_status%d=0x%08x",
+				id, i, readl_relaxed(vfe->base + 0x205c + i * 4));
+		for (wm = 0; wm < 8; wm++)
+			pr_info("VFEDBG vfe%d wm%d status0=0x%08x status1=0x%08x cfg=0x%08x addr=0x%08x width=0x%08x height=0x%08x stride=0x%08x frameinc=0x%08x",
+				id, wm,
+				readl_relaxed(vfe->base + 0x2200 + wm * 0x100),
+				readl_relaxed(vfe->base + 0x2204 + wm * 0x100),
+				readl_relaxed(vfe->base + 0x2208 + wm * 0x100),
+				readl_relaxed(vfe->base + 0x2214 + wm * 0x100),
+				readl_relaxed(vfe->base + 0x221c + wm * 0x100),
+				readl_relaxed(vfe->base + 0x2220 + wm * 0x100),
+				readl_relaxed(vfe->base + 0x2228 + wm * 0x100),
+				readl_relaxed(vfe->base + 0x2258 + wm * 0x100));
+		pr_info("VFEDBG vfe%d dbg_status_cfg=0x%08x",
+			id, readl_relaxed(vfe->base + 0x226c));
+		for (i = 0; i < 3; i++)
+			pr_info("VFEDBG vfe%d bus_irq_mask%d=0x%08x",
+				id, i, readl_relaxed(vfe->base + 0x2044 + i * 4));
+		for (wm = 0; wm < 2; wm++)
+			pr_info("VFEDBG vfe%d wm%d addr_offset=0x%08x",
+				id, wm, readl_relaxed(vfe->base + 0x2218 + wm * 0x100));
+		if (vfe->line[0].output.state > VFE_OUTPUT_OFF) {
+			struct csid_device *csid = &vfe->camss->csid[0];
+			if (csid->base)
+				pr_info("VFEDBG csid%d top_irq=0x%08x rx_irq=0x%08x rdi0_irq=0x%08x rdi0_cfg0=0x%08x rdi0_ctrl=0x%08x rdi1_irq=0x%08x rdi2_irq=0x%08x",
+					csid->id,
+					readl_relaxed(csid->base + 0x70),
+					readl_relaxed(csid->base + 0x20),
+					readl_relaxed(csid->base + 0x40),
+					readl_relaxed(csid->base + 0x300),
+					readl_relaxed(csid->base + 0x308),
+					readl_relaxed(csid->base + 0x50),
+					readl_relaxed(csid->base + 0x60));
+		}
+		n++;
+	}
+{
+int e, k, st;
+st = atomic_read(&vfe_evt_i);
+for (e = 1; e <= 96; e++) {
+struct vfe_evt_dbg *ev = &vfe_evts[(st + e) & 95];
+if (!ev->ts)
+continue;
+pr_info("VFEEV t=%llu ev=%d wm=%d a=%08x b=%08x c=%08x d=%08x", ev->ts, ev->ev, ev->wm, ev->a, ev->b, ev->c, ev->d);
+}
+for (k = 0; k < 32; k++)
+if (ev_s0c[k] || ev_s1c[k] || ev_b0c[k] || ev_b1c[k] || ev_b2c[k])
+pr_info("VFEEVC bit%d s0=%u s1=%u b0=%u b1=%u b2=%u", k, ev_s0c[k], ev_s1c[k], ev_b0c[k], ev_b1c[k], ev_b2c[k]);
+}
+
+	if (!n)
+		pr_info("VFEDBG no powered vfe");
+	return 0;
+}
+
+static const struct kernel_param_ops vfe_dbg_ops = {
+	.set = vfe_dbg_dump,
+	.get = param_get_uint,
+};
+
+module_param_cb(wedgedump, &vfe_dbg_ops, &dbg_vfe_dummy, 0600);
+module_param(nomidrup, int, 0644);
 
 const struct vfe_hw_ops vfe_ops_170 = {
 	.global_reset = vfe_global_reset,
@@ -593,3 +820,62 @@ const struct vfe_hw_ops vfe_ops_170 = {
 	.vfe_wm_stop = vfe_wm_stop,
 	.vfe_wm_update = vfe_wm_update,
 };
+
+
+static void vfe_hard_recover(struct work_struct *w)
+{
+struct vfe_device *vfe = vfe_hard_vfe;
+struct vfe_line *wline = &vfe->line[0];
+struct vfe_output *wout = &wline->output;
+struct camss_buffer *b0, *b1;
+unsigned long flags;
+int n = 0;
+
+pr_info("VFEDBG HARD RECOVERY start active=%d seq=%u", wout->gen2.active_num, wout->sequence);
+spin_lock_irqsave(&vfe->output_lock, flags);
+vfe_wm_stop(vfe, wout->wm_idx[0]);
+b0 = wout->buf[0];
+b1 = wout->buf[1];
+wout->buf[0] = NULL;
+wout->buf[1] = NULL;
+wout->gen2.active_num = 0;
+spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+if (vfe_reset(vfe))
+pr_info("VFEDBG HARD RECOVERY reset timeout");
+vfe_enable_irq_common(vfe);
+vfe->reg_update = 0;
+
+spin_lock_irqsave(&vfe->output_lock, flags);
+if (wout->state == VFE_OUTPUT_ON && wout->wm_idx[0] < MSM_VFE_IMAGE_MASTERS_NUM) {
+vfe_wm_start(vfe, wout->wm_idx[0], wline);
+if (b0)
+wout->buf[wout->gen2.active_num++] = b0;
+if (b1)
+wout->buf[wout->gen2.active_num++] = b1;
+while (wout->gen2.active_num < 2) {
+struct camss_buffer *b = vfe_buf_get_pending(wout);
+if (!b)
+break;
+wout->buf[wout->gen2.active_num++] = b;
+}
+if (wout->gen2.active_num > 0 && wout->buf[0]) {
+int k;
+vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[0]->addr[0], wline);
+vfe_reg_update(vfe, 0);
+for (k = 1; k < wout->gen2.active_num; k++) {
+vfe_wm_update(vfe, wout->wm_idx[0], wout->buf[k]->addr[0], wline);
+vfe_reg_update(vfe, 0);
+}
+n = wout->gen2.active_num;
+} else {
+wout->gen2.active_num = 0;
+}
+}
+spin_unlock_irqrestore(&vfe->output_lock, flags);
+ev_lastdone = ktime_get_ns();
+ev_lastgap = 0;
+atomic_set(&ev_stallcnt, 0);
+atomic_set(&vfe_hard_pending, 0);
+pr_info("VFEDBG HARD RECOVERY done active=%d", n);
+}

@@ -93,6 +93,8 @@
 #define SWRM_MCP_FRAME_CTRL_BANK_ADDR(m)		(0x101C + 0x40 * (m))
 #define SWRM_MCP_FRAME_CTRL_BANK_COL_CTRL_BMSK			GENMASK(2, 0)
 #define SWRM_MCP_FRAME_CTRL_BANK_ROW_CTRL_BMSK			GENMASK(7, 3)
+#define SWRM_MCP_FRAME_CTRL_BANK_SSP_PERIOD_BMSK	GENMASK(23, 16)
+#define SWRM_MCP_FRAME_CTRL_BANK_CLK_DIV_BMSK		GENMASK(10, 8)
 #define SWRM_MCP_BUS_CTRL					0x1044
 #define SWRM_MCP_BUS_CLK_START					BIT(1)
 #define SWRM_MCP_CFG_ADDR					0x1048
@@ -209,6 +211,7 @@ struct qcom_swrm_ctrl {
 	int nports;
 	int cols_index;
 	int rows_index;
+	u32 ssp_period;
 	unsigned long port_mask;
 	u32 intr_mask;
 	u8 rcmd_id;
@@ -222,6 +225,8 @@ struct qcom_swrm_ctrl {
 	u32 slave_status;
 	u32 wr_fifo_depth;
 	bool clock_stop_not_supported;
+	/* hclk could not be enabled in runtime resume, MMIO is dead */
+	bool clk_failed;
 };
 
 struct qcom_swrm_data {
@@ -334,6 +339,9 @@ static int qcom_swrm_ahb_reg_read(struct qcom_swrm_ctrl *ctrl, int reg,
 	struct regmap *wcd_regmap = ctrl->regmap;
 	int ret;
 
+	if (ctrl->clk_failed)
+		return -ENODEV;
+
 	/* pg register + offset */
 	ret = regmap_bulk_write(wcd_regmap, SWRM_AHB_BRIDGE_RD_ADDR_0,
 			  (u8 *)&reg, 4);
@@ -353,6 +361,10 @@ static int qcom_swrm_ahb_reg_write(struct qcom_swrm_ctrl *ctrl,
 {
 	struct regmap *wcd_regmap = ctrl->regmap;
 	int ret;
+
+	if (ctrl->clk_failed)
+		return -ENODEV;
+
 	/* pg register + offset */
 	ret = regmap_bulk_write(wcd_regmap, SWRM_AHB_BRIDGE_WR_DATA_0,
 			  (u8 *)&val, 4);
@@ -371,6 +383,9 @@ static int qcom_swrm_ahb_reg_write(struct qcom_swrm_ctrl *ctrl,
 static int qcom_swrm_cpu_reg_read(struct qcom_swrm_ctrl *ctrl, int reg,
 				  u32 *val)
 {
+	if (ctrl->clk_failed)
+		return -ENODEV;
+
 	*val = readl(ctrl->mmio + reg);
 	return SDW_CMD_OK;
 }
@@ -378,6 +393,9 @@ static int qcom_swrm_cpu_reg_read(struct qcom_swrm_ctrl *ctrl, int reg,
 static int qcom_swrm_cpu_reg_write(struct qcom_swrm_ctrl *ctrl, int reg,
 				   int val)
 {
+	if (ctrl->clk_failed)
+		return -ENODEV;
+
 	writel(val, ctrl->mmio + reg);
 	return SDW_CMD_OK;
 }
@@ -1011,6 +1029,13 @@ static int qcom_swrm_pre_bank_switch(struct sdw_bus *bus)
 
 	u32p_replace_bits(&val, ctrl->cols_index, SWRM_MCP_FRAME_CTRL_BANK_COL_CTRL_BMSK);
 	u32p_replace_bits(&val, ctrl->rows_index, SWRM_MCP_FRAME_CTRL_BANK_ROW_CTRL_BMSK);
+	if (ctrl->ssp_period > 1)
+		u32p_replace_bits(&val, ctrl->ssp_period - 1,
+				SWRM_MCP_FRAME_CTRL_BANK_SSP_PERIOD_BMSK);
+	/* vendor swr-mstr-ctrl programs CLK_DIV_VALUE=1 for ch_rate=0 */
+	u32p_replace_bits(&val, 1, SWRM_MCP_FRAME_CTRL_BANK_CLK_DIV_BMSK);
+	pr_info_ratelimited("qsfb bank=%u ssp=%u val=0x%x",
+			bus->params.next_bank, ctrl->ssp_period, val);
 
 	return ctrl->reg_write(ctrl, reg, val);
 }
@@ -1043,6 +1068,8 @@ static int qcom_swrm_transport_params(struct sdw_bus *bus,
 	value = pcfg->off1 << SWRM_DP_PORT_CTRL_OFFSET1_SHFT;
 	value |= pcfg->off2 << SWRM_DP_PORT_CTRL_OFFSET2_SHFT;
 	value |= pcfg->si & 0xff;
+
+	pr_info("qsqt port=%d bank=%d ctrl=0x%x\n", params->port_num, bank, value);
 
 	ret = ctrl->reg_write(ctrl, reg, value);
 	if (ret)
@@ -1281,6 +1308,13 @@ static int qcom_swrm_stream_alloc_ports(struct qcom_swrm_ctrl *ctrl,
 				nports++;
 			}
 		}
+	}
+
+	{
+		int qi;
+		for (qi = 0; qi < nports; qi++)
+			pr_info("qsqa port=%d ch_mask=0x%x\n",
+				 pconfig[qi].num, pconfig[qi].ch_mask);
 	}
 
 	sdw_stream_add_master(&ctrl->bus, &sconfig, pconfig,
@@ -1549,6 +1583,10 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->reg_layout = data->reg_layout;
 	ctrl->rows_index = sdw_find_row_index(data->default_rows);
 	ctrl->cols_index = sdw_find_col_index(data->default_cols);
+	/* vendor swr-mstr programs a frame-sync (SSP) period of
+	 * bus_clk*2/(row*col*4000); register field is period-1 */
+	ctrl->ssp_period = (DEFAULT_CLK_FREQ * 2) /
+		(data->default_rows * data->default_cols * 4000);
 #if IS_REACHABLE(CONFIG_SLIMBUS)
 	if (dev->parent->bus == &slimbus_bus) {
 #else
@@ -1704,6 +1742,7 @@ static void qcom_swrm_remove(struct platform_device *pdev)
 static int __maybe_unused swrm_runtime_resume(struct device *dev)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+	bool needs_reinit;
 	int ret;
 
 	if (ctrl->wake_irq > 0) {
@@ -1711,9 +1750,23 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 			disable_irq_nosync(ctrl->wake_irq);
 	}
 
-	clk_prepare_enable(ctrl->hclk);
+	ret = clk_prepare_enable(ctrl->hclk);
+	if (ret) {
+		/*
+		 * The iface clock comes from the LPASS macro and needs the
+		 * ADSP. Touching the controller without it raises a NoC
+		 * error, and returning the error latches runtime_error for
+		 * every slave. Skip the bus init until the clock is back.
+		 */
+		dev_err(dev, "unable to enable iface clock (%d), skipping bus init\n", ret);
+		ctrl->clk_failed = true;
+		return 0;
+	}
 
-	if (ctrl->clock_stop_not_supported) {
+	needs_reinit = ctrl->clk_failed;
+	ctrl->clk_failed = false;
+
+	if (ctrl->clock_stop_not_supported || needs_reinit) {
 		reinit_completion(&ctrl->enumeration);
 		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
 		usleep_range(100, 105);
@@ -1771,6 +1824,16 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
 	int ret;
 
+	if (ctrl->clk_failed) {
+		/* hclk was never enabled and MMIO is dead, nothing to stop */
+		ctrl->clk_failed = false;
+		if (ctrl->wake_irq > 0) {
+			if (irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
+				enable_irq(ctrl->wake_irq);
+		}
+		return 0;
+	}
+
 	swrm_wait_for_wr_fifo_done(ctrl);
 	if (!ctrl->clock_stop_not_supported) {
 		/* Mask bus clash interrupt */
@@ -1784,15 +1847,16 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 		/* Prepare slaves for clock stop */
 		ret = sdw_bus_prep_clk_stop(&ctrl->bus);
 		if (ret < 0 && ret != -ENODATA) {
-			dev_err(dev, "prepare clock stop failed %d", ret);
-			return ret;
+			dev_err(dev, "prepare clock stop failed %d\n", ret);
+		} else {
+			ret = sdw_bus_clk_stop(&ctrl->bus);
+			if (ret < 0 && ret != -ENODATA)
+				dev_err(dev, "bus clock stop failed %d\n", ret);
 		}
-
-		ret = sdw_bus_clk_stop(&ctrl->bus);
-		if (ret < 0 && ret != -ENODATA) {
-			dev_err(dev, "bus clock stop failed %d", ret);
-			return ret;
-		}
+		/*
+		 * Don't fail the suspend: a latched runtime_error would make
+		 * every slave resume fail with -EBUSY. Resume re-inits the bus.
+		 */
 	}
 
 	clk_disable_unprepare(ctrl->hclk);

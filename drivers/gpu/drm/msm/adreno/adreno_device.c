@@ -112,12 +112,48 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 		goto err_disable_rpm;
 	}
 
+	/* bcm pre-cycle: real power cycle before first hw_init to dodge
+	 * the warm-state gmu-resume hang (10min wedge + SoC death). */
+	pm_runtime_allow(&pdev->dev);
+	pm_runtime_put_sync_suspend(&pdev->dev);
+	msleep(100);
+	ret = pm_runtime_get_sync(&pdev->dev);
+	pm_runtime_forbid(&pdev->dev);
+	if (ret < 0) {
+		pm_runtime_put_noidle(&pdev->dev);
+		DRM_DEV_ERROR(dev->dev, "Could not power up the GPU: %d\n", ret);
+		goto err_disable_rpm;
+	}
 	mutex_lock(&gpu->lock);
 	ret = msm_gpu_hw_init(gpu);
 	mutex_unlock(&gpu->lock);
 	if (ret) {
 		DRM_DEV_ERROR(dev->dev, "gpu hw init failed: %d\n", ret);
-		goto err_put_rpm;
+
+		/*
+		 * A warm boot can leave the GPU in a stale state that
+		 * fails the first hw_init (zap shader never idles).
+		 * Power it down fully and retry once before giving up
+		 * and disabling runtime PM for good.
+		 */
+		/* Lift the userspace PM pin so the cycle is a real power off */
+		pm_runtime_allow(&pdev->dev);
+		pm_runtime_put_sync_suspend(&pdev->dev);
+		msleep(100);
+		ret = pm_runtime_get_sync(&pdev->dev);
+		pm_runtime_forbid(&pdev->dev);
+		if (ret < 0) {
+			pm_runtime_put_noidle(&pdev->dev);
+			DRM_DEV_ERROR(dev->dev, "Could not power up the GPU: %d\n", ret);
+			goto err_disable_rpm;
+		}
+		mutex_lock(&gpu->lock);
+		ret = msm_gpu_hw_init(gpu);
+		mutex_unlock(&gpu->lock);
+		if (ret) {
+			DRM_DEV_ERROR(dev->dev, "gpu hw init failed (retry): %d\n", ret);
+			goto err_put_rpm;
+		}
 	}
 
 	pm_runtime_put_autosuspend(&pdev->dev);

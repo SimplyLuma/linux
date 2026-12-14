@@ -116,7 +116,7 @@ static int q6adm_apr_send_copp_pkt(struct q6adm *adm, struct q6copp *copp,
 	uint32_t opcode = pkt->hdr.opcode;
 	int ret;
 
-	mutex_lock(&adm->lock);
+		mutex_lock(&adm->lock);
 	copp->result.opcode = 0;
 	copp->result.status = 0;
 	ret = apr_send_pkt(adm->apr, pkt);
@@ -197,6 +197,7 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 	if (!data->payload_size)
 		return 0;
 
+	pr_info_ratelimited("q6adm rx op=0x%x tok=0x%x r1=0x%x r2=0x%x", hdr->opcode, hdr->token, result->opcode, result->status);
 	copp_idx = (hdr->token) & 0XFF;
 	port_idx = ((hdr->token) >> 16) & 0xFF;
 	if (port_idx < 0 || port_idx >= AFE_MAX_PORTS) {
@@ -250,6 +251,8 @@ static int q6adm_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		if (!copp)
 			return 0;
 
+		dev_err(&adev->dev, "DBG copprsp open status=0x%x copp_id=%d port_idx=%d cidx=%d",
+			open->status, open->copp_id, port_idx, copp_idx);
 		if (open->copp_id == INVALID_COPP_ID) {
 			dev_err(&adev->dev, "Invalid coppid rxed %d\n",
 				open->copp_id);
@@ -392,10 +395,11 @@ struct q6copp *q6adm_open(struct device *dev, int port_id, int path, int rate,
 		return ERR_PTR(-EINVAL);
 	}
 
+	dev_err(dev, "DBG adm_open port=%d path=%d rate=%d ch=%d topo=%d bw=%u apptype=%d\n", port_id, path, rate, channel_mode, topology, bit_width, app_type);
 	copp = q6adm_find_matching_copp(adm, port_id, topology, perf_mode,
 				      rate, channel_mode, bit_width, app_type);
 	if (copp) {
-		dev_err(dev, "Found Matching Copp 0x%x\n", copp->copp_idx);
+		dev_err(dev, "DBG adm_open matched existing copp idx=%d\n", copp->copp_idx);
 		return copp;
 	}
 
@@ -419,6 +423,7 @@ struct q6copp *q6adm_open(struct device *dev, int port_id, int path, int rate,
 
 	ret = q6adm_device_open(adm, copp, port_id, path, topology,
 				channel_mode, bit_width, rate);
+	dev_err(dev, "DBG adm_open device_open ret=%d\n", ret);
 	if (ret < 0) {
 		kref_put(&copp->refcount, q6adm_free_copp);
 		return ERR_PTR(ret);
@@ -515,10 +520,12 @@ int q6adm_matrix_map(struct device *dev, int path,
 			return -EINVAL;
 
 		copps_list[i] = copp->id;
+		dev_err(dev, "DBG mm[%d] port=%d cidx=%d id=%d\n", i, port_idx, copp_idx, copp->id);
 		kref_put(&copp->refcount, q6adm_free_copp);
 	}
 
-	mutex_lock(&adm->lock);
+	dev_err(dev, "DBG matrix_map path=%d matrix_id=%u sess=%u ncopps=%u\n", path, route->matrix_id, payload_map.session_id, payload_map.num_copps);
+		mutex_lock(&adm->lock);
 	adm->result.status = 0;
 	adm->result.opcode = 0;
 

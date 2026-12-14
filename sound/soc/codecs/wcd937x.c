@@ -2042,7 +2042,11 @@ static void wcd937x_mbhc_deinit(struct snd_soc_component *component)
 {
 	struct wcd937x_priv *wcd937x = snd_soc_component_get_drvdata(component);
 
+	if (!wcd937x->wcd_mbhc)
+		return;
+
 	wcd_mbhc_deinit(wcd937x->wcd_mbhc);
+	wcd937x->wcd_mbhc = NULL;
 }
 
 /* END MBHC */
@@ -2375,6 +2379,14 @@ static const struct snd_soc_dapm_widget wcd9375_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("DMIC4_OUTPUT"),
 	SND_SOC_DAPM_OUTPUT("DMIC5_OUTPUT"),
 	SND_SOC_DAPM_OUTPUT("DMIC6_OUTPUT"),
+
+	/* Virtual DMIC input pins so the DAPM walk terminates at an endpoint */
+	SND_SOC_DAPM_INPUT("DMIC1 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC2 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC3 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC4 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC5 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC6 Pin"),
 };
 
 static const struct snd_soc_dapm_route wcd937x_audio_map[] = {
@@ -2446,6 +2458,13 @@ static const struct snd_soc_dapm_route wcd9375_audio_map[] = {
 
 	{ "DMIC6_OUTPUT", NULL, "DMIC6_MIXER" },
 	{ "DMIC6_MIXER", "Switch", "DMIC6" },
+
+	{ "DMIC1", NULL, "DMIC1 Pin" },
+	{ "DMIC2", NULL, "DMIC2 Pin" },
+	{ "DMIC3", NULL, "DMIC3 Pin" },
+	{ "DMIC4", NULL, "DMIC4 Pin" },
+	{ "DMIC5", NULL, "DMIC5 Pin" },
+	{ "DMIC6", NULL, "DMIC6 Pin" },
 };
 
 static void wcd937x_set_micbias_data(struct device *dev, struct wcd937x_priv *wcd937x)
@@ -2509,15 +2528,28 @@ static int wcd937x_soc_codec_probe(struct snd_soc_component *component)
 
 	snd_soc_component_init_regmap(component, wcd937x->regmap);
 	ret = pm_runtime_resume_and_get(dev);
-	if (ret < 0)
-		return ret;
+	if (ret < 0) {
+		/* The SoundWire bus is still down while the ADSP restarts */
+		dev_err(dev, "runtime resume failed (%d), deferring\n", ret);
+		return -EPROBE_DEFER;
+	}
 
 	chipid = (snd_soc_component_read(component,
 					 WCD937X_DIGITAL_EFUSE_REG_0) & 0x1e) >> 1;
 	if (chipid != CHIPID_WCD9370 && chipid != CHIPID_WCD9375) {
 		dev_err(dev, "Got unknown chip id: 0x%x\n", chipid);
 		pm_runtime_put(dev);
-		return -EINVAL;
+		return -EINVAL;	}
+
+
+	/* RMX2061 (realme 6 Pro) WCD9375 reads 0x0 from the EFUSE register
+	 * (efuse array not loaded unless programmed via EFUSE_CTL), so the chip is
+	 * misdetected as WCD9370 and the DMIC widgets never appear. Trust the DT.
+	 */
+	if (chipid == CHIPID_WCD9370 &&
+	    of_device_is_compatible(dev->of_node, "qcom,wcd9375-codec")) {
+		dev_info(dev, "EFUSE chip id 0x0 overridden to WCD9375 per DT\n");
+		chipid = CHIPID_WCD9375;
 	}
 
 	wcd937x->clsh_info = wcd_clsh_ctrl_alloc(component, WCD937X);
@@ -2583,10 +2615,17 @@ static int wcd937x_soc_codec_probe(struct snd_soc_component *component)
 	}
 
 	ret = wcd937x_mbhc_init(component);
-	if (ret)
-		dev_err(component->dev, "mbhc initialization failed\n");
+	if (ret) {
+		/*
+		 * MBHC is only headset detection. Failing here leaks the PDM
+		 * watchdog irqs requested above and every later rebind of the
+		 * card after an ADSP restart fails with -EBUSY.
+		 */
+		dev_err(component->dev, "mbhc initialization failed (%d), no jack detection\n", ret);
+		wcd937x->wcd_mbhc = NULL;
+	}
 
-	return ret;
+	return 0;
 }
 
 static void wcd937x_soc_codec_remove(struct snd_soc_component *component)
@@ -2606,6 +2645,9 @@ static int wcd937x_codec_set_jack(struct snd_soc_component *comp,
 {
 	struct wcd937x_priv *wcd = dev_get_drvdata(comp->dev);
 	int ret = 0;
+
+	if (!wcd->wcd_mbhc)
+		return -ENOTSUPP;
 
 	if (jack)
 		ret = wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
