@@ -159,6 +159,15 @@ static void pm8xxx_work_handler(struct work_struct *work)
 		vib->level = VIB_MIN_LEVEL_mV(vib);
 	}
 
+	/*
+	 * VIB_MAX_LEVELS() adds one extra step so that speed 0xff lands at the
+	 * top of the scale, but the PMIC only accepts up to VIB_MAX_LEVEL_mV.
+	 * pmi632 (drv2 path) asked for max + step (3552 mV > 3544 mV) does not
+	 * drive its output at all, so full-speed effects are silent. Clamp.
+	 */
+	if (vib->level > VIB_MAX_LEVEL_mV(vib))
+		vib->level = VIB_MAX_LEVEL_mV(vib);
+
 	pm8xxx_vib_set(vib, vib->active);
 }
 
