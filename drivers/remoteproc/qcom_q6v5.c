@@ -64,7 +64,6 @@ int qcom_q6v5_prepare(struct qcom_q6v5 *q6v5)
 	q6v5->running = true;
 	q6v5->handover_issued = false;
 
-	q6v5->handover_irq_masked = false;
 	enable_irq(q6v5->handover_irq);
 
 	return 0;
@@ -79,14 +78,7 @@ EXPORT_SYMBOL_GPL(qcom_q6v5_prepare);
  */
 int qcom_q6v5_unprepare(struct qcom_q6v5 *q6v5)
 {
-	/*
-	 * q6v5_handover_interrupt() may have already masked the IRQ; keep
-	 * the enable/disable depth balanced in that case.
-	 */
-	if (q6v5->handover_irq_masked)
-		q6v5->handover_irq_masked = false;
-	else
-		disable_irq(q6v5->handover_irq);
+	disable_irq(q6v5->handover_irq);
 	q6v5_load_state_toggle(q6v5, false);
 
 	/* Disable interconnect vote, in case handover never happened */
@@ -173,17 +165,7 @@ static irqreturn_t q6v5_handover_interrupt(int irq, void *data)
 	struct qcom_q6v5 *q6v5 = data;
 
 	if (q6v5->handover_issued) {
-		/*
-		 * The bootloader already handed the remoteproc over, but the
-		 * line stays asserted, so a level triggered flow re-enters this
-		 * handler forever (observed ~37k lines in a single boot).
-		 * Mask the IRQ once instead of flooding the log.
-		 */
-		if (!q6v5->handover_irq_masked) {
-			q6v5->handover_irq_masked = true;
-			disable_irq_nosync(q6v5->handover_irq);
-			dev_dbg(q6v5->dev, "handover IRQ masked, already handed over\n");
-		}
+		dev_err(q6v5->dev, "Handover signaled, but it already happened\n");
 		return IRQ_HANDLED;
 	}
 
