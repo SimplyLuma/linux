@@ -461,7 +461,7 @@ static int q6asm_dbg_cal_map(struct audio_client *ac)
 	q6asm_dbg_cal_awaiting = 1;
 	rc = q6asm_apr_send_session_pkt(a, ac, pkt,
 							ASM_CMDRSP_SHARED_MEM_MAP_REGIONS);
-	dev_info(a->dev, "DBG asm cal map pa=0x%llx rc=%d handle=0x%x\n",
+	dev_dbg(a->dev, "DBG asm cal map pa=0x%llx rc=%d handle=0x%x\n",
 		 	(unsigned long long)q6asm_dbg_cal_pa, rc, q6asm_dbg_cal_handle);
 	return rc;
 }
@@ -470,14 +470,14 @@ static noinline void q6asm_dbg_cal_hook(struct audio_client *ac, int rc)
 {
 	struct file *f;
 
-	dev_info(ac->dev, "DBG asm hook rc=%d h=0x%x va=%p\n",
+	dev_dbg(ac->dev, "DBG asm hook rc=%d h=0x%x va=%p\n",
 		rc, READ_ONCE(q6asm_dbg_cal_handle),
 		READ_ONCE(q6asm_dbg_cal_va));
 	if (rc < 0 || READ_ONCE(q6asm_dbg_cal_handle))
 		return;
 	f = filp_open("/tmp/asm-cal-map", O_RDONLY, 0);
 	if (IS_ERR(f)) {
-		dev_info(ac->dev, "DBG asm hook filp err %ld\n",
+		dev_dbg(ac->dev, "DBG asm hook filp err %ld\n",
 			PTR_ERR(f));
 		return;
 	}
@@ -540,7 +540,7 @@ static int __q6asm_memory_map_regions(struct audio_client *ac, int dir,
 		mregions->shm_addr_lsw = lower_32_bits(ab->phys);
 		mregions->shm_addr_msw = upper_32_bits(ab->phys);
 		mregions->mem_size_bytes = buf_sz;
-		dev_info(a->dev, "DBG q6asm map pa=0x%llx sz=%u\n",
+		dev_dbg(a->dev, "DBG q6asm map pa=0x%llx sz=%u\n",
 			(unsigned long long)ab->phys, buf_sz);
 		++mregions;
 	}
@@ -685,10 +685,10 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 
 	result = data->payload;
 	if (result)
-		dev_info(ac->dev, "DBG asm rx sid=%d op=0x%08x r1=0x%08x r2=0x%08x\n",
+		dev_dbg(ac->dev, "DBG asm rx sid=%d op=0x%08x r1=0x%08x r2=0x%08x\n",
 			 session_id, hdr->opcode, result->opcode, result->status);
 	else
-		dev_info(ac->dev, "DBG asm rx sid=%d op=0x%08x nopayload\n",
+		dev_dbg(ac->dev, "DBG asm rx sid=%d op=0x%08x nopayload\n",
 			 session_id, hdr->opcode);
 
 	switch (hdr->opcode) {

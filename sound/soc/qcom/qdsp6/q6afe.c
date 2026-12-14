@@ -1045,7 +1045,7 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		return 0;
 
 	res = data->payload;
-	dev_info(afe->dev, "DBG afe rx op=0x%08x r1=0x%08x r2=0x%08x tok=0x%08x\n",
+	dev_dbg(afe->dev, "DBG afe rx op=0x%08x r1=0x%08x r2=0x%08x tok=0x%08x\n",
 		hdr->opcode, res->opcode, res->status, hdr->token);
 	switch (hdr->opcode) {
 	case APR_BASIC_RSP_RESULT: {
