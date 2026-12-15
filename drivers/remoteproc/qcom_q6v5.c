@@ -44,6 +44,7 @@ static int q6v5_load_state_toggle(struct qcom_q6v5 *q6v5, bool enable)
  */
 int qcom_q6v5_prepare(struct qcom_q6v5 *q6v5)
 {
+	bool line;
 	int ret;
 
 	ret = icc_set_bw(q6v5->path, 0, UINT_MAX);
@@ -63,8 +64,26 @@ int qcom_q6v5_prepare(struct qcom_q6v5 *q6v5)
 
 	q6v5->running = true;
 	q6v5->handover_issued = false;
+	q6v5->handover_irq_armed = false;
+
+	/*
+	 * A crashed remote may die without clearing its handover bit, so
+	 * the line can still be asserted here. Re-derive the state from
+	 * the line instead of blindly re-arming the IRQ: while it is
+	 * asserted, treat the handover as already issued and keep the
+	 * IRQ masked, so the handler cannot run the normal path and
+	 * drop the proxy resources the remote needs while it boots
+	 * again.
+	 */
+	ret = irq_get_irqchip_state(q6v5->handover_irq,
+				IRQCHIP_STATE_LINE_LEVEL, &line);
+	if (!ret && line) {
+		q6v5->handover_issued = true;
+		return 0;
+	}
 
 	enable_irq(q6v5->handover_irq);
+	q6v5->handover_irq_armed = true;
 
 	return 0;
 }
@@ -78,7 +97,15 @@ EXPORT_SYMBOL_GPL(qcom_q6v5_prepare);
  */
 int qcom_q6v5_unprepare(struct qcom_q6v5 *q6v5)
 {
-	disable_irq(q6v5->handover_irq);
+	/*
+	 * Only drop the enable that prepare() took: the handler may
+	 * have masked the IRQ already, and an unconditional disable
+	 * would unbalance the enable/disable depth.
+	 */
+	if (q6v5->handover_irq_armed) {
+		q6v5->handover_irq_armed = false;
+		disable_irq(q6v5->handover_irq);
+	}
 	q6v5_load_state_toggle(q6v5, false);
 
 	/* Disable interconnect vote, in case handover never happened */
@@ -165,7 +192,17 @@ static irqreturn_t q6v5_handover_interrupt(int irq, void *data)
 	struct qcom_q6v5 *q6v5 = data;
 
 	if (q6v5->handover_issued) {
-		dev_err(q6v5->dev, "Handover signaled, but it already happened\n");
+		/*
+		 * The handover line stays asserted after the handover was
+		 * processed, so the handler would re-enter forever
+		 * (observed ~37k lines in a single boot). Mask the IRQ
+		 * once instead of flooding the log.
+		 */
+		if (q6v5->handover_irq_armed) {
+			q6v5->handover_irq_armed = false;
+			disable_irq_nosync(q6v5->handover_irq);
+			dev_dbg(q6v5->dev, "handover IRQ masked, already handed over\n");
+		}
 		return IRQ_HANDLED;
 	}
 
@@ -312,6 +349,7 @@ int qcom_q6v5_init(struct qcom_q6v5 *q6v5, struct platform_device *pdev,
 		return ret;
 	}
 	disable_irq(q6v5->handover_irq);
+	q6v5->handover_irq_armed = false;
 
 	q6v5->stop_irq = platform_get_irq_byname(pdev, "stop-ack");
 	if (q6v5->stop_irq < 0)
