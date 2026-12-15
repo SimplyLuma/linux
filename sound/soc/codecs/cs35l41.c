@@ -331,6 +331,12 @@ static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
 			  3, 0x4CF, 0x391, dig_vol_tlv),
 	SOC_SINGLE_TLV("Analog PCM Volume", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
 		       amp_gain_tlv),
+	SOC_SINGLE_RANGE("ASPRX1 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 0, 0, 7, 0),
+	SOC_SINGLE_RANGE("ASPRX2 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 8, 0, 7, 0),
+	SOC_SINGLE_RANGE("ASPTX1 Slot Position", CS35L41_SP_FRAME_TX_SLOT, 0, 0, 7, 0),
+	SOC_SINGLE_RANGE("ASPTX2 Slot Position", CS35L41_SP_FRAME_TX_SLOT, 8, 0, 7, 0),
+	SOC_SINGLE_RANGE("ASPTX3 Slot Position", CS35L41_SP_FRAME_TX_SLOT, 16, 0, 7, 0),
+	SOC_SINGLE_RANGE("ASPTX4 Slot Position", CS35L41_SP_FRAME_TX_SLOT, 24, 0, 7, 0),
 	SOC_ENUM("PCM Soft Ramp", pcm_sft_ramp),
 	SOC_SINGLE("HW Noise Gate Enable", CS35L41_NG_CFG, 8, 63, 0),
 	SOC_SINGLE("HW Noise Gate Delay", CS35L41_NG_CFG, 4, 7, 0),
@@ -410,8 +416,18 @@ static irqreturn_t cs35l41_irq(int irq, void *data)
 
 	/* Check to see if unmasked bits are active */
 	if (!(status[0] & ~masks[0]) && !(status[1] & ~masks[1]) &&
-	    !(status[2] & ~masks[2]) && !(status[3] & ~masks[3]))
+	    !(status[2] & ~masks[2]) && !(status[3] & ~masks[3])) {
+		/*
+		 * Nothing the part reports is asserted, so if the line is not
+		 * shared it is being held by something other than an event --
+		 * an INTB pad left open drain with no pull-up will do it, and
+		 * the resulting level-triggered storm is otherwise silent,
+		 * since no case below matches to log anything.
+		 */
+		dev_warn_once(cs35l41->dev,
+			      "interrupt with no unmasked status; check the INTB pad configuration\n");
 		goto done;
+	}
 
 	if (status[3] & CS35L41_OTP_BOOT_DONE) {
 		regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK4,
@@ -478,6 +494,40 @@ static irqreturn_t cs35l41_irq(int irq, void *data)
 
 			dev_dbg(cs35l41->dev, "PUP-done status: %d\n",
 				!!(status[0] & CS35L41_PUP_DONE_MASK));
+		}
+
+		ret = IRQ_HANDLED;
+	}
+
+	if (ret == IRQ_NONE) {
+		/*
+		 * Something is asserting that nothing above claims.  The line
+		 * is level triggered and the default primary handler that
+		 * request_threaded_irq() installs always returns
+		 * IRQ_WAKE_THREAD, so the spurious-interrupt detector never
+		 * trips and this re-enters for as long as the condition holds
+		 * -- silently, since no case matched to log anything.
+		 *
+		 * Mask the offending sources so the part stays usable, and say
+		 * once which they were: an unmasked interrupt with no handler
+		 * is a driver bug, and this is the only evidence of it.
+		 */
+		for (i = 0; i < ARRAY_SIZE(status); i++) {
+			unsigned int stray = status[i] & ~masks[i];
+
+			if (!stray)
+				continue;
+
+			dev_warn_once(cs35l41->dev,
+				      "masking unhandled IRQ1_STATUS%u source(s) %#x\n",
+				      i + 1, stray);
+
+			regmap_update_bits(cs35l41->regmap,
+					   CS35L41_IRQ1_MASK1 + (i * CS35L41_REGSTRIDE),
+					   stray, stray);
+			regmap_write(cs35l41->regmap,
+				     CS35L41_IRQ1_STATUS1 + (i * CS35L41_REGSTRIDE),
+				     stray);
 		}
 
 		ret = IRQ_HANDLED;
@@ -758,7 +808,7 @@ static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 {
 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(dai->component);
 	unsigned int rate = params_rate(params);
-	u8 asp_wl;
+	u8 asp_width, asp_wl;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(cs35l41_fs_rates); i++) {
@@ -771,7 +821,13 @@ static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 		return -EINVAL;
 	}
 
+	/*
+	 * The word length is how many bits of the slot carry the sample; the
+	 * slot itself is as wide as the sample's container.  For S24_LE those
+	 * differ: 24 bits of audio in a 32-bit slot.
+	 */
 	asp_wl = params_width(params);
+	asp_width = params_physical_width(params);
 
 	regmap_update_bits(cs35l41->regmap, CS35L41_GLOBAL_CLK_CTRL,
 			   CS35L41_GLOBAL_FS_MASK,
@@ -780,14 +836,14 @@ static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
 				   CS35L41_ASP_WIDTH_RX_MASK,
-				   asp_wl << CS35L41_ASP_WIDTH_RX_SHIFT);
+				   asp_width << CS35L41_ASP_WIDTH_RX_SHIFT);
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_RX_WL,
 				   CS35L41_ASP_RX_WL_MASK,
 				   asp_wl << CS35L41_ASP_RX_WL_SHIFT);
 	} else {
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
 				   CS35L41_ASP_WIDTH_TX_MASK,
-				   asp_wl << CS35L41_ASP_WIDTH_TX_SHIFT);
+				   asp_width << CS35L41_ASP_WIDTH_TX_SHIFT);
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_TX_WL,
 				   CS35L41_ASP_TX_WL_MASK,
 				   asp_wl << CS35L41_ASP_TX_WL_SHIFT);
@@ -1315,40 +1371,46 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 		regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK3, CS35L41_INT3_PLL_LOCK_MASK,
 				   0 << CS35L41_INT3_PLL_LOCK_SHIFT);
 
-	ret = devm_request_threaded_irq(cs35l41->dev, cs35l41->irq, NULL, cs35l41_irq,
-					IRQF_ONESHOT | IRQF_SHARED | irq_pol,
-					"cs35l41", cs35l41);
-	if (ret != 0) {
-		dev_err_probe(cs35l41->dev, ret, "Failed to request IRQ\n");
-		goto err;
-	}
-
-	ret = cs35l41_set_pdata(cs35l41);
-	if (ret < 0) {
-		dev_err_probe(cs35l41->dev, ret, "Set pdata failed\n");
-		goto err;
-	}
-
-	ret = cs35l41_get_system_name(cs35l41);
-	if (ret < 0)
-		goto err;
-
-	ret = cs35l41_dsp_init(cs35l41);
-	if (ret < 0)
-		goto err;
-
+	/*
+	 * Runtime PM has to be up before the interrupt is armed: the handler
+	 * resumes the device to read the status, and an interrupt that arrives
+	 * before then is dropped without the status ever being cleared.  The
+	 * line is level triggered, so that one never goes away.
+	 */
 	pm_runtime_set_autosuspend_delay(cs35l41->dev, 3000);
 	pm_runtime_use_autosuspend(cs35l41->dev);
 	pm_runtime_set_active(cs35l41->dev);
 	pm_runtime_get_noresume(cs35l41->dev);
 	pm_runtime_enable(cs35l41->dev);
 
+	ret = devm_request_threaded_irq(cs35l41->dev, cs35l41->irq, NULL, cs35l41_irq,
+					IRQF_ONESHOT | IRQF_SHARED | irq_pol,
+					"cs35l41", cs35l41);
+	if (ret != 0) {
+		dev_err_probe(cs35l41->dev, ret, "Failed to request IRQ\n");
+		goto err_pm;
+	}
+
+	ret = cs35l41_set_pdata(cs35l41);
+	if (ret < 0) {
+		dev_err_probe(cs35l41->dev, ret, "Set pdata failed\n");
+		goto err_pm;
+	}
+
+	ret = cs35l41_get_system_name(cs35l41);
+	if (ret < 0)
+		goto err_pm;
+
+	ret = cs35l41_dsp_init(cs35l41);
+	if (ret < 0)
+		goto err_pm;
+
 	ret = devm_snd_soc_register_component(cs35l41->dev,
 					      &soc_component_dev_cs35l41,
 					      cs35l41_dai, ARRAY_SIZE(cs35l41_dai));
 	if (ret < 0) {
 		dev_err_probe(cs35l41->dev, ret, "Register codec failed\n");
-		goto err_pm;
+		goto err_dsp;
 	}
 
 	pm_runtime_put_autosuspend(cs35l41->dev);
@@ -1358,12 +1420,12 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 
 	return 0;
 
+err_dsp:
+	wm_adsp2_remove(&cs35l41->dsp);
 err_pm:
 	pm_runtime_dont_use_autosuspend(cs35l41->dev);
 	pm_runtime_disable(cs35l41->dev);
 	pm_runtime_put_noidle(cs35l41->dev);
-
-	wm_adsp2_remove(&cs35l41->dsp);
 err:
 	cs35l41_safe_reset(cs35l41->regmap, cs35l41->hw_cfg.bst_type);
 	regulator_bulk_disable(CS35L41_NUM_SUPPLIES, cs35l41->supplies);
@@ -1404,6 +1466,14 @@ static int cs35l41_runtime_suspend(struct device *dev)
 	if (!cs35l41->dsp.preloaded || !cs35l41->dsp.cs_dsp.running)
 		return 0;
 
+	/*
+	 * nosync: the threaded handler's first act is to resume the device, so
+	 * waiting for it to drain here would deadlock against the suspend it is
+	 * waiting on -- and an interrupt in exactly this window is the case
+	 * being suppressed, not a rare one.
+	 */
+	disable_irq_nosync(cs35l41->irq);
+
 	wm_adsp_hibernate(&cs35l41->dsp, true);
 	cs35l41_enter_hibernate(dev, cs35l41->regmap, cs35l41->hw_cfg.bst_type);
 
@@ -1425,7 +1495,9 @@ static int cs35l41_runtime_resume(struct device *dev)
 
 	regcache_cache_only(cs35l41->regmap, false);
 
+	/* Only once the part is back up, so INTB has been released */
 	ret = cs35l41_exit_hibernate(cs35l41->dev, cs35l41->regmap);
+	enable_irq(cs35l41->irq);
 	if (ret)
 		return ret;
 

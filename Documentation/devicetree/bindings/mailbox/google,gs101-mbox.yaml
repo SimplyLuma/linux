@@ -20,7 +20,11 @@ description:
 
 properties:
   compatible:
-    const: google,gs101-mbox
+    oneOf:
+      - const: google,gs101-mbox
+      - items:
+          - const: google,zuma-mbox
+          - const: google,gs101-mbox
 
   reg:
     maxItems: 1

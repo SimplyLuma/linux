@@ -19,6 +19,7 @@
 #include <linux/pm_opp.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
+#include <linux/suspend.h>
 
 #define DEFAULT_SATURATION_RATIO	40
 
@@ -32,6 +33,9 @@ struct exynos_bus {
 	struct mutex lock;
 
 	unsigned long curr_freq;
+
+	bool s2idle_min_opp;
+	bool s2idle_floor;	/* protected by devfreq->lock */
 
 	int opp_token;
 	struct clk *clk;
@@ -95,6 +99,12 @@ static int exynos_bus_target(struct device *dev, unsigned long *freq, u32 flags)
 	struct exynos_bus *bus = dev_get_drvdata(dev);
 	struct dev_pm_opp *new_opp;
 	int ret = 0;
+
+	/* Hold the floor against interconnect votes during suspend to idle. */
+	if (bus->s2idle_floor) {
+		*freq = 0;
+		flags = 0;
+	}
 
 	/* Get correct frequency for bus. */
 	new_opp = devfreq_recommended_opp(dev, freq, flags);
@@ -179,13 +189,26 @@ static int exynos_bus_parent_parse_of(struct device_node *np,
 	const char *supplies[] = { "vdd", NULL };
 	int i, ret, count, size;
 
-	ret = dev_pm_opp_set_regulators(dev, supplies);
-	if (ret < 0) {
-		dev_err(dev, "failed to set regulators %d\n", ret);
-		return ret;
+	/*
+	 * A bus whose voltage follows its clock in firmware has no supply of
+	 * its own to scale.
+	 */
+	if (of_property_present(np, "vdd-supply")) {
+		ret = dev_pm_opp_set_regulators(dev, supplies);
+		if (ret < 0) {
+			dev_err(dev, "failed to set regulators %d\n", ret);
+			return ret;
+		}
+
+		bus->opp_token = ret;
 	}
 
-	bus->opp_token = ret;
+	/*
+	 * A bus without devfreq-event devices is scaled only by the
+	 * frequency requests of its interconnect consumers.
+	 */
+	if (!of_property_present(np, "devfreq-events"))
+		return 0;
 
 	/*
 	 * Get the devfreq-event devices to get the current utilization of
@@ -283,10 +306,28 @@ static int exynos_bus_profile_init(struct exynos_bus *bus,
 	int ret;
 
 	/* Initialize the struct profile and governor data for parent device */
-	profile->polling_ms = 50;
 	profile->target = exynos_bus_target;
-	profile->get_dev_status = exynos_bus_get_dev_status;
 	profile->exit = exynos_bus_exit;
+
+	/*
+	 * Without devfreq-event devices there is no utilization to sample:
+	 * run at the lowest frequency the PM QoS minimum requests (from the
+	 * interconnect provider) allow.
+	 */
+	if (!bus->edev_count) {
+		bus->devfreq = devm_devfreq_add_device(dev, profile,
+						       DEVFREQ_GOV_POWERSAVE,
+						       NULL);
+		if (IS_ERR(bus->devfreq)) {
+			dev_err(dev, "failed to add devfreq device\n");
+			return PTR_ERR(bus->devfreq);
+		}
+
+		return 0;
+	}
+
+	profile->polling_ms = 50;
+	profile->get_dev_status = exynos_bus_get_dev_status;
 
 	ondemand_data = devm_kzalloc(dev, sizeof(*ondemand_data), GFP_KERNEL);
 	if (!ondemand_data)
@@ -404,6 +445,9 @@ static int exynos_bus_probe(struct platform_device *pdev)
 		ret = exynos_bus_parent_parse_of(np, bus);
 		if (ret < 0)
 			return ret;
+
+		bus->s2idle_min_opp =
+			of_property_read_bool(np, "samsung,s2idle-min-opp");
 	}
 
 	/* Parse the device-tree to get the resource information */
@@ -482,8 +526,60 @@ static int exynos_bus_suspend(struct device *dev)
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(exynos_bus_pm,
-				exynos_bus_suspend, exynos_bus_resume);
+/*
+ * With samsung,s2idle-min-opp, drop to the lowest available OPP once the
+ * normal suspend phase of every device has run, and go back to the
+ * current votes before their normal resume phase. Interconnect votes can
+ * still reach the bus while devfreq is suspended; exynos_bus_target()
+ * ignores them until then.
+ */
+static int exynos_bus_suspend_late(struct device *dev)
+{
+	struct exynos_bus *bus = dev_get_drvdata(dev);
+	int ret;
+
+	if (!bus->s2idle_min_opp ||
+	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE)
+		return 0;
+
+	mutex_lock(&bus->devfreq->lock);
+	bus->s2idle_floor = true;
+	ret = update_devfreq(bus->devfreq);
+	if (ret) {
+		bus->s2idle_floor = false;
+		if (update_devfreq(bus->devfreq))
+			dev_err(dev, "failed to restore the bus rate\n");
+	} else {
+		dev_dbg(dev, "s2idle OPP %lu Hz\n", bus->curr_freq);
+	}
+	mutex_unlock(&bus->devfreq->lock);
+
+	return ret;
+}
+
+static int exynos_bus_resume_early(struct device *dev)
+{
+	struct exynos_bus *bus = dev_get_drvdata(dev);
+	int ret = 0;
+
+	if (!bus->s2idle_min_opp)
+		return 0;
+
+	mutex_lock(&bus->devfreq->lock);
+	if (bus->s2idle_floor) {
+		bus->s2idle_floor = false;
+		ret = update_devfreq(bus->devfreq);
+	}
+	mutex_unlock(&bus->devfreq->lock);
+
+	return ret;
+}
+
+static const struct dev_pm_ops exynos_bus_pm = {
+	SYSTEM_SLEEP_PM_OPS(exynos_bus_suspend, exynos_bus_resume)
+	LATE_SYSTEM_SLEEP_PM_OPS(exynos_bus_suspend_late,
+				 exynos_bus_resume_early)
+};
 
 static const struct of_device_id exynos_bus_of_match[] = {
 	{ .compatible = "samsung,exynos-bus", },

@@ -370,6 +370,19 @@ config DRM_PANEL_JADARD_JD9365DA_H3
 	  WXGA MIPI DSI panel. The panel support TFT dot matrix LCD with
 	  800RGBx1280 dots at maximum.
 
+config DRM_PANEL_GOOGLE_HK3
+	tristate "Google Pixel 8 Pro (husky) HK3 panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here to enable the HK3 MIPI-DSI command-mode panel used on the
+	  Pixel 8 Pro (husky). The driver supports the WQHD 60 and 120 Hz
+	  normal modes, DSC link setup, cold reset/init and DCS brightness.
+
+	  does not support the electrically compatible but command-distinct
+	  TK4A or TK4B panel variants.
+
 config DRM_PANEL_JDI_LPM102A188A
 	tristate "JDI LPM102A188A DSI panel"
 	depends on GPIOLIB

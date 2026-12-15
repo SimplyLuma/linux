@@ -46,6 +46,36 @@ properties:
     $ref: /schemas/regulator/regulator.yaml#
     unevaluatedProperties: false
 
+  external-otg-regulator:
+    type: object
+    description: Sequenced board-level 5 V USB VBUS boost.
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+
+  otg-boost-gpios:
+    maxItems: 1
+    description: External boost enable.
+
+  otg-boost-mode-gpios:
+    maxItems: 1
+    description: External boost operating mode.
+
+  otg-load-switch-gpios:
+    maxItems: 1
+    description: Switch that connects the external boost to the USB connector.
+
+  otg-input-ovp-gpios:
+    maxItems: 1
+    description: Active-low enable for the USB input OVP switch.
+
+dependencies:
+  external-otg-regulator:
+    - otg-boost-gpios
+    - otg-boost-mode-gpios
+    - otg-load-switch-gpios
+    - otg-input-ovp-gpios
+  otg-boost-gpios: [ external-otg-regulator ]
+
 required:
   - compatible
   - interrupts

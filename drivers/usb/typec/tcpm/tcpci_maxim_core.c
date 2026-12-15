@@ -5,16 +5,26 @@
  * MAXIM TCPCI based TCPC driver
  */
 
+#include <linux/bitfield.h>
+#include <linux/cleanup.h>
+#include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/i2c.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/pd.h>
 #include <linux/usb/tcpci.h>
 #include <linux/usb/tcpm.h>
 #include <linux/usb/typec.h>
+#include <linux/usb/typec_altmode.h>
+#include <linux/usb/typec_dp.h>
+#include <linux/usb/typec_mux.h>
 
 #include "tcpci_maxim.h"
 
@@ -221,6 +231,183 @@ static int get_vbus_regulator_handle(struct max_tcpci_chip *chip)
 	return 0;
 }
 
+/*
+ * tVBUSON: the longest a source may take to bring VBUS up to vSafe5V. The
+ * wait below is bounded by it, and 4.75V is what the sink is entitled to
+ * measure at the connector once the rail is up.
+ */
+#define MAX_TCPCI_VBUS_ON_TIMEOUT_MS	275
+#define MAX_TCPCI_VBUS_ON_POLL_MS	5
+#define MAX_TCPCI_VSAFE5V_MIN_MV	4750
+
+static void max_tcpci_sourcing_vbus_work(struct work_struct *work)
+{
+	struct max_tcpci_chip *chip = container_of(work, struct max_tcpci_chip,
+						   sourcing_vbus_work);
+	unsigned long timeout;
+	int mv = 0;
+	int ret;
+	u16 raw;
+
+	/*
+	 * tcpm takes this notification as "the rail is up" and starts sourcing
+	 * capabilities over it, so it must not be raised while the boost is
+	 * still ramping: the partner browns out mid-attach, and the heavier it
+	 * loads the rail the more certainly it does. The external boost cannot
+	 * report readiness itself, but it feeds the connector's VBUS pin and
+	 * the TCPC's own monitor can see that, so wait until the pin measures
+	 * vSafe5V before saying so.
+	 */
+	timeout = jiffies + msecs_to_jiffies(MAX_TCPCI_VBUS_ON_TIMEOUT_MS);
+	for (;;) {
+		ret = max_tcpci_read16(chip, TCPC_VBUS_VOLTAGE, &raw);
+		if (ret < 0) {
+			dev_warn(chip->dev, "sourcing VBUS: cannot measure: %d\n",
+				 ret);
+			break;
+		}
+
+		mv = (raw & TCPC_VBUS_VOLTAGE_MASK) * TCPC_VBUS_VOLTAGE_LSB_MV;
+		if (mv >= MAX_TCPCI_VSAFE5V_MIN_MV)
+			break;
+
+		if (!time_before(jiffies, timeout)) {
+			dev_warn(chip->dev,
+				 "sourcing VBUS: only %d mV after %d ms\n",
+				 mv, MAX_TCPCI_VBUS_ON_TIMEOUT_MS);
+			break;
+		}
+
+		/*
+		 * Only bail if tcpm has since asked us to stop sourcing, in
+		 * which case it is no longer waiting for this and the
+		 * notification is stale. Anything else must still be answered:
+		 * tcpm arms PD_T_PS_SOURCE_ON on entering SRC_ATTACHED and
+		 * falls back to SRC_UNATTACHED if this call never lands, so
+		 * swallowing it makes the port attach and detach forever.
+		 */
+		if (!READ_ONCE(chip->vbus_enabled))
+			return;
+
+		msleep(MAX_TCPCI_VBUS_ON_POLL_MS);
+	}
+
+	/*
+	 * Announced even when the rail never came up: a source that cannot
+	 * reach vSafe5V is a hardware fault, and withholding this would turn
+	 * it into a silent failure to attach rather than a logged one.
+	 */
+	tcpm_sourcing_vbus(chip->port);
+}
+
+static void max_tcpci_cancel_sourcing_vbus_work(void *data)
+{
+	cancel_work_sync(data);
+}
+
+#define MAX_TCPCI_VBUS_VOLTAGE_SCALE	GENMASK(11, 10)
+#define MAX_TCPCI_VSAFE0V_MAX_MV	800
+#define MAX_TCPCI_VSAFE5V_MAX_MV	5500
+
+static int max_tcpci_vbus_mv(struct max_tcpci_chip *chip)
+{
+	u16 raw;
+	int ret;
+
+	ret = max_tcpci_read16(chip, TCPC_VBUS_VOLTAGE, &raw);
+	if (ret)
+		return ret;
+
+	return (raw & TCPC_VBUS_VOLTAGE_MASK) * TCPC_VBUS_VOLTAGE_LSB_MV
+		<< FIELD_GET(MAX_TCPCI_VBUS_VOLTAGE_SCALE, raw);
+}
+
+static int max_tcpci_external_safe0v(struct max_tcpci_chip *chip)
+{
+	u8 ext, power;
+	int ret;
+
+	ret = max_tcpci_read8(chip, TCPC_EXTENDED_STATUS, &ext);
+	if (ret)
+		return ret;
+	ret = max_tcpci_read8(chip, TCPC_POWER_STATUS, &power);
+	if (ret)
+		return ret;
+	ret = max_tcpci_vbus_mv(chip);
+	if (ret < 0)
+		return ret;
+
+	dev_dbg(chip->dev, "external OTG preflight: %d mV, ext=%02x power=%02x\n",
+		ret, ext, power);
+	if (!(ext & TCPC_EXTENDED_STATUS_VSAFE0V) ||
+	    (power & (TCPC_POWER_STATUS_UNINIT | TCPC_POWER_STATUS_VBUS_PRES |
+		      TCPC_POWER_STATUS_SINKING_VBUS)) ||
+	    ret > MAX_TCPCI_VSAFE0V_MAX_MV)
+		return -EBUSY;
+
+	return 0;
+}
+
+static int max_tcpci_external_off(struct max_tcpci_chip *chip)
+{
+	int ret;
+
+	if (!chip->vbus_enabled)
+		return 0;
+
+	ret = regulator_disable(chip->vbus_reg);
+	if (ret) {
+		chip->external_fault = true;
+		dev_err(chip->dev, "external OTG disable: %d\n", ret);
+		return ret;
+	}
+
+	chip->vbus_enabled = false;
+	dev_dbg(chip->dev, "external OTG off: %d mV\n", max_tcpci_vbus_mv(chip));
+	return 0;
+}
+
+static int max_tcpci_external_on(struct max_tcpci_chip *chip)
+{
+	int ret, mv;
+
+	if (chip->external_stopping || chip->external_fault)
+		return -EIO;
+	if (chip->vbus_enabled)
+		return 0;
+
+	ret = max_tcpci_external_safe0v(chip);
+	if (ret)
+		return ret;
+
+	ret = get_vbus_regulator_handle(chip);
+	if (ret)
+		return ret;
+
+	ret = regulator_enable(chip->vbus_reg);
+	if (ret)
+		goto fault;
+
+	chip->vbus_enabled = true;
+	ret = read_poll_timeout(max_tcpci_vbus_mv, mv,
+				mv < 0 || mv >= MAX_TCPCI_VSAFE5V_MIN_MV,
+				5000, 150000, false, chip);
+	if (mv < 0)
+		ret = mv;
+	else if (mv > MAX_TCPCI_VSAFE5V_MAX_MV)
+		ret = -ERANGE;
+
+	dev_dbg(chip->dev, "external OTG output: %d mV (%d)\n", mv, ret);
+	if (!ret)
+		return 0;
+
+	max_tcpci_external_off(chip);
+fault:
+	chip->external_fault = true;
+	dev_err(chip->dev, "external OTG source stopped: %d\n", ret);
+	return ret;
+}
+
 static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, bool source, bool sink)
 {
 	struct max_tcpci_chip *chip = tdata_to_max_tcpci(tdata);
@@ -231,6 +418,25 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 		return -EINVAL;
 	}
 
+	if (chip->external_vbus) {
+		guard(mutex)(&chip->external_lock);
+		ret = source ? max_tcpci_external_on(chip) :
+			       max_tcpci_external_off(chip);
+		if (ret)
+			return ret;
+		/* Queue TCPM's event only after measured vSafe5V. */
+		if (source && chip->port)
+			tcpm_sourcing_vbus(chip->port);
+		return 1;
+	}
+
+	/*
+	 * A VBUS regulator is optional for sink-only ports. Avoid requesting a
+	 * dummy regulator every time TCPM updates the sink state.
+	 */
+	if (!source && IS_ERR_OR_NULL(chip->vbus_reg))
+		return 1;
+
 	ret = get_vbus_regulator_handle(chip);
 	if (ret) {
 		/*
@@ -240,15 +446,39 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 		return source ? ret : 1;
 	}
 
+	/*
+	 * Track our own enable state rather than probing the regulator. Its
+	 * is_enabled reports the hardware - the TCPC's EXT_BST_EN readback -
+	 * while the core counts users, and gating enable() on the hardware
+	 * view desynchronises the two the moment a disable() reports failure:
+	 * the count stays up, every later enable() is skipped as redundant,
+	 * and VBUS never comes back.
+	 */
 	if (source) {
-		if (!regulator_is_enabled(chip->vbus_reg))
+		if (!chip->vbus_enabled) {
 			ret = regulator_enable(chip->vbus_reg);
-	} else {
-		if (regulator_is_enabled(chip->vbus_reg))
-			ret = regulator_disable(chip->vbus_reg);
+			if (ret < 0)
+				return ret;
+			WRITE_ONCE(chip->vbus_enabled, true);
+		}
+
+		/*
+		 * The "vbus" regulator is an external boost whose source switch
+		 * the TCPC does not drive, so POWER_STATUS never reports
+		 * SOURCING_VBUS and tcpm would otherwise time out the source
+		 * attach. Tell it explicitly, from a work item: tcpm calls
+		 * set_vbus() with its port lock held and tcpm_sourcing_vbus()
+		 * retakes it, and the rail has to be waited for besides.
+		 */
+		schedule_work(&chip->sourcing_vbus_work);
+	} else if (chip->vbus_enabled) {
+		ret = regulator_disable(chip->vbus_reg);
+		if (ret < 0)
+			return ret;
+		WRITE_ONCE(chip->vbus_enabled, false);
 	}
 
-	return ret < 0 ? ret : 1;
+	return 1;
 }
 
 static void process_power_status(struct max_tcpci_chip *chip)
@@ -292,6 +522,26 @@ static void process_tx(struct max_tcpci_chip *chip, u16 status)
 		max_tcpci_init_regs(chip);
 }
 
+/*
+ * Close the USB switches whenever the port is host. A partner without USB
+ * Power Delivery, such as a keyboard or flash drive on a plain Type-C cable,
+ * never reports USB communications capability, so without this its D+/D-
+ * stay cut off from the controller while we power it. The vendor driver
+ * enables the switches for the host data role the same way. Detach opens
+ * them again through set_partner_usb_comm_capable(false).
+ */
+static void max_tcpci_set_roles(struct tcpci *tcpci, struct tcpci_data *data,
+				bool attached, enum typec_role role,
+				enum typec_data_role data_role)
+{
+	struct max_tcpci_chip *chip = tdata_to_max_tcpci(data);
+
+	if (attached && data_role == TYPEC_HOST &&
+	    max_tcpci_write8(chip, TCPC_VENDOR_USBSW_CTRL,
+			     TCPC_VENDOR_USBSW_CTRL_ENABLE_USB_DATA) < 0)
+		dev_err(chip->dev, "Failed to enable USB switches for host\n");
+}
+
 /* Enable USB switches when partner is USB communications capable */
 static void max_tcpci_set_partner_usb_comm_capable(struct tcpci *tcpci, struct tcpci_data *data,
 						   bool capable)
@@ -305,6 +555,97 @@ static void max_tcpci_set_partner_usb_comm_capable(struct tcpci *tcpci, struct t
 
 	if (ret < 0)
 		dev_err(chip->dev, "Failed to enable USB switches");
+}
+
+/*
+ * The same USB switches as a connector state, for ports that never learn the
+ * partner's USB_COMM bit.  That bit only arrives with a PD contract, so on a
+ * pd-disable port the switches would be turned off at port reset and never
+ * turned back on.  TCPM drives TYPEC_STATE_USB from tcpm_set_roles() on every
+ * attach and TYPEC_STATE_SAFE from tcpm_reset_port() on every detach,
+ * independently of PD, which is the signal a non-PD port does get.
+ */
+/*
+ * Route the connector's SBU pair to the SoC's DP AUX lines, and raise the
+ * pull-up rail to the 3.3V AUX wants while they are routed. The max77759 path
+ * is already corrected for the plug orientation, so there is no polarity to
+ * choose here.
+ *
+ * Without this AUX never reaches the sink, and a DP partner that is otherwise
+ * fully negotiated -- mode entered, lanes muxed, HPD asserted -- can never be
+ * link trained.
+ */
+static int max_tcpci_sbu_switch(struct max_tcpci_chip *chip, bool dp)
+{
+	int ret;
+
+	if (chip->sbu_reg && dp != chip->sbu_reg_enabled) {
+		if (dp) {
+			regulator_set_voltage(chip->sbu_reg, SBU_PULLUP_UV,
+					      SBU_PULLUP_UV);
+			ret = regulator_enable(chip->sbu_reg);
+		} else {
+			ret = regulator_disable(chip->sbu_reg);
+		}
+
+		if (ret < 0)
+			dev_err(chip->dev, "Failed to %s the SBU pull-up: %d\n",
+				dp ? "enable" : "disable", ret);
+		else
+			chip->sbu_reg_enabled = dp;
+	}
+
+	ret = max_tcpci_write8(chip, TCPC_VENDOR_SBUSW_CTRL,
+			       dp ? SBUSW_PATH_1 : SBUSW_OFF);
+	if (ret < 0)
+		dev_err(chip->dev, "Failed to %s the SBU switch: %d\n",
+			dp ? "close" : "open", ret);
+
+	return ret;
+}
+
+static int max_tcpci_mux_set(struct typec_mux_dev *mux,
+			     struct typec_mux_state *state)
+{
+	struct max_tcpci_chip *chip = typec_mux_get_drvdata(mux);
+	int ret;
+
+	switch (state->mode) {
+	case TYPEC_DP_STATE_A:
+	case TYPEC_DP_STATE_B:
+	case TYPEC_DP_STATE_C:
+	case TYPEC_DP_STATE_D:
+	case TYPEC_DP_STATE_E:
+	case TYPEC_DP_STATE_F:
+		/*
+		 * Every DP pin assignment needs AUX, and the ones that keep USB
+		 * alongside leave the D+/D- switches to the USB_COMM path.
+		 */
+		return max_tcpci_sbu_switch(chip, true);
+	default:
+		break;
+	}
+
+	/*
+	 * Leave the remaining alternate and accessory modes alone: they arrive
+	 * only through PD, where set_partner_usb_comm_capable() above already
+	 * owns the switches.
+	 */
+	if (state->mode != TYPEC_STATE_USB && state->mode != TYPEC_STATE_SAFE)
+		return 0;
+
+	/* Back off DP: unroute SBU and drop the rail again. */
+	max_tcpci_sbu_switch(chip, false);
+
+	ret = max_tcpci_write8(chip, TCPC_VENDOR_USBSW_CTRL,
+			       state->mode == TYPEC_STATE_USB ?
+			       TCPC_VENDOR_USBSW_CTRL_ENABLE_USB_DATA :
+			       TCPC_VENDOR_USBSW_CTRL_DISABLE_USB_DATA);
+	if (ret < 0)
+		dev_err(chip->dev, "Failed to set USB switches for mode %lu\n",
+			state->mode);
+
+	return ret;
 }
 
 static irqreturn_t _max_tcpci_irq(struct max_tcpci_chip *chip, u16 status)
@@ -487,6 +828,109 @@ static void max_tcpci_unregister_tcpci_port(void *tcpci)
 	tcpci_unregister_port(tcpci);
 }
 
+static int max_tcpci_ext_bst_get_direction(struct gpio_chip *gc, unsigned int offset)
+{
+	return GPIO_LINE_DIRECTION_OUT;
+}
+
+static int max_tcpci_ext_bst_get(struct gpio_chip *gc, unsigned int offset)
+{
+	struct max_tcpci_chip *chip = gpiochip_get_data(gc);
+	u8 val;
+	int ret;
+
+	ret = max_tcpci_read8(chip, TCPC_VENDOR_EXTBST_CTRL, &val);
+	if (ret)
+		return ret;
+
+	return !!(val & EXT_BST_EN);
+}
+
+static int max_tcpci_ext_bst_set(struct gpio_chip *gc, unsigned int offset,
+				 int value)
+{
+	struct max_tcpci_chip *chip = gpiochip_get_data(gc);
+	int ret;
+
+	if (value && chip->external_vbus) {
+		ret = max_tcpci_external_safe0v(chip);
+		if (ret)
+			return ret;
+	}
+
+	if (chip->external_vbus)
+		return regmap_update_bits(chip->data.regmap, TCPC_VENDOR_EXTBST_CTRL,
+					  EXT_BST_EN, value ? EXT_BST_EN : 0);
+
+	return max_tcpci_write8(chip, TCPC_VENDOR_EXTBST_CTRL,
+				value ? EXT_BST_EN : 0);
+}
+
+static int max_tcpci_ext_bst_direction_output(struct gpio_chip *gc,
+					      unsigned int offset, int value)
+{
+	return max_tcpci_ext_bst_set(gc, offset, value);
+}
+
+/*
+ * The MAX77759 TCPC exposes a single GPIO (EXT_BST_EN) that enables an external
+ * VBUS boost. On boards that source OTG VBUS this way (e.g. zumapro/komodo), it
+ * is consumed by the charger's OTG regulator. Register it so that consumer can
+ * drive it; harmless on boards that don't reference it.
+ */
+static int max_tcpci_gpio_init(struct max_tcpci_chip *chip)
+{
+	if (!IS_ENABLED(CONFIG_GPIOLIB))
+		return 0;
+
+	chip->gpio.label = "max77759_tcpc_gpio";
+	chip->gpio.parent = chip->dev;
+	chip->gpio.owner = THIS_MODULE;
+	chip->gpio.base = -1;
+	chip->gpio.ngpio = 1;
+	chip->gpio.can_sleep = true;
+	chip->gpio.get_direction = max_tcpci_ext_bst_get_direction;
+	chip->gpio.direction_output = max_tcpci_ext_bst_direction_output;
+	chip->gpio.get = max_tcpci_ext_bst_get;
+	chip->gpio.set = max_tcpci_ext_bst_set;
+
+	return devm_gpiochip_add_data(chip->dev, &chip->gpio, chip);
+}
+
+static void max_tcpci_unregister_mux(void *mux)
+{
+	typec_mux_unregister(mux);
+}
+
+static int max_tcpci_register_mux(struct max_tcpci_chip *chip)
+{
+	struct typec_mux_desc mux_desc;
+
+	/*
+	 * Only boards that link the connector back to this device expect the
+	 * switches to follow the connector state; leave the rest on the
+	 * USB_COMM path alone.  Register before the port, or its mode-switch
+	 * lookup defers on a mux this same probe has not created yet.
+	 */
+	if (!device_property_present(chip->dev, "mode-switch"))
+		return 0;
+
+	mux_desc = (struct typec_mux_desc){
+		.fwnode = dev_fwnode(chip->dev),
+		.set = max_tcpci_mux_set,
+		.drvdata = chip,
+		.name = dev_name(chip->dev),
+	};
+
+	chip->mux = typec_mux_register(chip->dev, &mux_desc);
+	if (IS_ERR(chip->mux))
+		return dev_err_probe(chip->dev, PTR_ERR(chip->mux),
+				     "USB switch mode-switch registration failed\n");
+
+	return devm_add_action_or_reset(chip->dev, max_tcpci_unregister_mux,
+					chip->mux);
+}
+
 static int max_tcpci_probe(struct i2c_client *client)
 {
 	int ret;
@@ -504,6 +948,11 @@ static int max_tcpci_probe(struct i2c_client *client)
 				     "Regmap init failed\n");
 
 	chip->dev = &client->dev;
+	chip->external_vbus = device_property_read_bool(chip->dev,
+							 "maxim,external-vbus");
+	ret = devm_mutex_init(chip->dev, &chip->external_lock);
+	if (ret)
+		return ret;
 	i2c_set_clientdata(client, chip);
 
 	ret = max_tcpci_read8(chip, TCPC_POWER_STATUS, &power_status);
@@ -520,11 +969,35 @@ static int max_tcpci_probe(struct i2c_client *client)
 	chip->data.auto_discharge_disconnect = true;
 	chip->data.vbus_vsafe0v = true;
 	chip->data.set_partner_usb_comm_capable = max_tcpci_set_partner_usb_comm_capable;
+	chip->data.set_roles = max_tcpci_set_roles;
 	chip->data.check_contaminant = max_tcpci_check_contaminant;
 	chip->data.cable_comm_capable = true;
 	chip->data.attempt_vconn_swap_discovery = max_tcpci_attempt_vconn_swap_discovery;
 
+	INIT_WORK(&chip->sourcing_vbus_work, max_tcpci_sourcing_vbus_work);
+
 	max_tcpci_init_regs(chip);
+
+	ret = max_tcpci_register_mux(chip);
+	if (ret)
+		return ret;
+
+	/*
+	 * Optional: boards that route SBU to DP AUX may gate the pair behind a
+	 * pull-up rail. Without one the switch still closes, which is all a
+	 * board with an always-on rail needs.
+	 *
+	 * A pullup-supply naming a regulator its provider never registers
+	 * defers this port forever, taking PD and charging with it -- describe
+	 * the rail only once the PMIC driver actually has a descriptor for it.
+	 */
+	chip->sbu_reg = devm_regulator_get_optional(chip->dev, "pullup");
+	if (IS_ERR(chip->sbu_reg)) {
+		if (PTR_ERR(chip->sbu_reg) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		chip->sbu_reg = NULL;
+	}
+
 	chip->tcpci = tcpci_register_port(chip->dev, &chip->data);
 	if (IS_ERR(chip->tcpci))
 		return dev_err_probe(&client->dev, PTR_ERR(chip->tcpci),
@@ -535,6 +1008,12 @@ static int max_tcpci_probe(struct i2c_client *client)
 				       chip->tcpci);
         if (ret)
                 return ret;
+
+	ret = devm_add_action_or_reset(&client->dev,
+				       max_tcpci_cancel_sourcing_vbus_work,
+				       &chip->sourcing_vbus_work);
+	if (ret)
+		return ret;
 
 	chip->port = tcpci_get_tcpm_port(chip->tcpci);
 
@@ -549,7 +1028,23 @@ static int max_tcpci_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(chip->dev, ret, "Failed to init wakeup\n");
 
+	ret = max_tcpci_gpio_init(chip);
+	if (ret)
+		return dev_err_probe(chip->dev, ret, "Failed to init GPIO\n");
+
 	return 0;
+}
+
+static void max_tcpci_stop_external(struct i2c_client *client)
+{
+	struct max_tcpci_chip *chip = i2c_get_clientdata(client);
+
+	if (!chip->external_vbus)
+		return;
+
+	guard(mutex)(&chip->external_lock);
+	chip->external_stopping = true;
+	max_tcpci_external_off(chip);
 }
 
 #ifdef CONFIG_PM_SLEEP
@@ -598,6 +1093,8 @@ static struct i2c_driver max_tcpci_i2c_driver = {
 		.pm = &max_tcpci_pm_ops,
 	},
 	.probe = max_tcpci_probe,
+	.remove = max_tcpci_stop_external,
+	.shutdown = max_tcpci_stop_external,
 	.id_table = max_tcpci_id,
 };
 module_i2c_driver(max_tcpci_i2c_driver);

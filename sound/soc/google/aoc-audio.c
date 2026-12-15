@@ -1,0 +1,1886 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Google AOC (Always-On Compute) ASoC platform + card.
+ *
+ * The AOC does the audio DSP and mixing and drives the physical amplifiers over
+ * its own TDM; the AP streams PCM to it through the audio_playbackN IPC rings.
+ * This is the ASoC platform component that presents such a ring as a PCM device
+ * (the ring is the DMA buffer: the AP produces, the AOC consumes and advances
+ * the read pointer), plus a minimal card so one PCM enumerates.
+ *
+ * The stream reaches the speakers as a front-end/back-end pair.  The front-end
+ * is the ring the AP writes; the back-end is the AOC's TDM_0 port, which the
+ * AOC clocks itself and which both CS35L41 amplifiers listen to.  The two are
+ * separate because the AOC resamples and mixes: what the AP streams and what
+ * comes out of the TDM are unrelated, and only the latter describes the wire.
+ *
+ * Copyright 2026 Trijal Saha <trijalsaha2012@gmail.com>
+ */
+
+#include <linux/bitmap.h>
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/hrtimer.h>
+#include <linux/workqueue.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <linux/slab.h>
+
+#include <linux/soc/google/aoc.h>
+
+#include <sound/cs35l41.h>
+#include <sound/pcm.h>
+#include <sound/pcm_params.h>
+#include <sound/soc.h>
+
+/* The ring the AOC drains is 16K; keep the staging buffer a few of those. */
+#define AOC_PCM_BUFFER_BYTES	(16384 * 6)
+#define AOC_PCM_TICK_NS		(10 * NSEC_PER_MSEC)
+/*
+ * Entry point 2.  Not the first one: that is the AOC's ultra-low-latency
+ * endpoint, which expects its buffer filled ahead of the reader rather than
+ * streamed to, so writing to it leaves the speaker mixer starved and the TDM
+ * clocking out an empty buffer.
+ */
+#define AOC_PLAYBACK_SERVICE	"audio_playback1"
+#define AOC_PLAYBACK_SOURCE	1
+/*
+ * Entry point 4, the AOC's telephony endpoint.
+ *
+ * A call's audio never crosses the AP: the modem hands its downlink to the AOC
+ * and takes its uplink back from it, both inside the coprocessor.  The AP's
+ * part is to open this endpoint and tell the AOC to start the modem's flow.
+ *
+ * It is a front end like any other even though nothing writes to it, because
+ * that is what the endpoint is: opening it is what routes the call, and the
+ * amplifiers come up through the same back end a stream uses.  It also gives a
+ * telephony daemon something to open, which a mixer control does not.
+ */
+#define AOC_VOICE_SERVICE	"audio_playback4"
+#define AOC_VOICE_SOURCE	4
+/*
+ * And the source that actually carries the call.
+ *
+ * For a stream the entry point and the source are the same number: the ring
+ * the AP writes is what the sink is bound to.  Telephony is the one case where
+ * they differ.  Entry point 4 is only the endpoint's identity - what is set up,
+ * switched on, and what the AOC's modem-start gate looks for - and its ring
+ * stays empty, because nothing ever writes to it.  The modem's downlink is a
+ * source of its own, which the vendor stack binds to the sink by this fixed
+ * number, separately from the endpoint.
+ *
+ * Bind the endpoint instead and every command still succeeds while the speaker
+ * is wired to an empty ring, which is silence.
+ */
+#define AOC_SRC_TELEPHONY_DOWNLINK	8
+#define AOC_OUTPUT_CTRL_SERVICE	"audio_output_control"
+#define AOC_CMD_TIMEOUT_MS	200
+#define AOC_CMD_REPLY_TRIES	50	/* ~10ms of 200us polls for a lagging reply */
+
+/*
+ * The AOC's TDM_0 port, which the speakers hang off.  Its frame is fixed in AOC
+ * firmware and is not negotiable from here, so it is spelled out rather than
+ * derived from the stream: four 32-bit slots at 48kHz, i.e. a 6.144MHz bit
+ * clock.  The two amplifiers take a slot each and ignore the rest.
+ */
+#define AOC_TDM0_SLOTS		4
+#define AOC_TDM0_SLOT_WIDTH	32
+#define AOC_TDM0_RATE		48000
+#define AOC_TDM0_CHANNELS	2
+/* 24 bits of audio in each 32-bit slot: the amplifiers are 24-bit parts. */
+#define AOC_TDM0_FORMAT		SNDRV_PCM_FORMAT_S24_LE
+
+/*
+ * AOC control-command framing (from the vendor aoc-interface): a CONTAINER_HDR
+ * (type/counter/length) followed by a command id and reply field.
+ */
+#define AOC_CMD_TYPE_CMD		0
+#define AOC_CMD_AUDIO_OUTPUT_SOURCE_ID	201
+/*
+ * Binding the telephony endpoint only routes it; nothing runs it.  Starting the
+ * modem's audio flow is a separate bare-header command, which the vendor stack
+ * issues from its telephony PCM's prepare ("Binding modem to start audio
+ * flow").  Without it a call connects, the wire is clocked, the amplifiers are
+ * powered, and both directions are silent.
+ */
+#define AOC_CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_START_ID	256
+#define AOC_CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_STOP_ID	257
+/*
+ * EXPERIMENT: the AOC has three telephony starts -- MODEM (256) for a circuit
+ * bearer the CP decodes, VOIP (258), and RTP (289).  Every call since IMS came
+ * up is VoLTE, and on MODEM the AOC reports "PCIe Modem Configuration: Unknown
+ * codec type (0xffffffff)" -- it is told a call is up and finds no format
+ * behind it.  Try the RTP start instead.
+ */
+#define AOC_CMD_AUDIO_OUTPUT_TELEPHONY_VOIP_START_ID	258
+#define AOC_CMD_AUDIO_OUTPUT_TELEPHONY_VOIP_STOP_ID	259
+/*
+ * The AOC's audio DSP runs one processing mode at a time, and a call needs
+ * TELEPHONY: in the boot default the modem mixer comes up with its
+ * post-processing bypassed and the DSP never pulls the downlink, which reads
+ * as "AMixMODEM PostProcessing Config: BYPASS" plus a modem underrun.  Set
+ * from the vendor driver's "Audio DSP Mode" control (aoc_set_audio_dsp_mode).
+ */
+#define AOC_CMD_AUDIO_OUTPUT_DSP_MODE_SET_ID	277
+#define AOC_DSP_MODE_AMBIENT		0
+#define AOC_DSP_MODE_TELEPHONY		2
+/* Switching mode reloads DSP blocks, well past the ordinary reply window. */
+#define AOC_CMD_DSP_MODE_TIMEOUT_MS	700
+
+#define AOC_CMD_AUDIO_OUTPUT_TELEPHONY_RTP_START_ID	289
+#define AOC_CMD_AUDIO_OUTPUT_TELEPHONY_RTP_STOP_ID	290
+/*
+ * The call's uplink, and the downlink's precondition.
+ *
+ * The mic feeds the modem directly rather than a ring the AP reads, so it has
+ * its own command, which carries the echo-cancel reference alongside the mic:
+ * the AOC can only subtract what is being played if it is told what that is.
+ *
+ * It is not an optional extra to the downlink.  The DSP will not bind a sink
+ * with no mic source live - the bind simply goes unanswered - and the vendor
+ * stack goes as far as opening a default mic when none is up.  So the mic
+ * starts before the sink is bound, and stops after it is unbound.
+ */
+#define AOC_CMD_AUDIO_INPUT_MODEM_INPUT_START2_ID	324
+#define AOC_CMD_AUDIO_INPUT_MODEM_INPUT_STOP_ID		211
+#define AOC_MODEM_MIC_INPUT_INDEX			0	/* enum ModemInputIndex */
+/*
+ * The telephony mic source.  The vendor stack starts the modem's input with
+ * hw_id_to_phone_mic_source(DEFAULT_TELEPHONY_MIC), and DEFAULT_TELEPHONY_MIC
+ * is PORT_INCALL_TX (hw id 16), which maps to MODEM_INCALL_INPUT_INDEX -- not
+ * to MODEM_MIC_INPUT_INDEX.  Captured from this phone running Android, at the
+ * point the telephony sink is bound:
+ *
+ *   aoc_telephony_sink_open: use default mic source: 3 - 16
+ *   Modem mic input source: 3, aec ref source: 0
+ *   open telephony sink id: 0 - 6
+ *   bind: src:8 - sink:0!
+ *
+ * The AEC reference stays MODEM_MIC_INPUT_INDEX (the speaker-playback case in
+ * the vendor's ft_aec_ref_source switch), so the two are NOT the same value.
+ */
+#define AOC_MODEM_INCALL_INPUT_INDEX			3
+
+struct aoc_cmd_hdr {
+	u8 type;
+	u8 cntr;
+	__le16 len;
+	__le16 id;
+	__le16 reply;
+} __packed;
+
+/* Enable/disable a playback source (entry point) in the AOC. */
+struct cmd_audio_output_source {
+	struct aoc_cmd_hdr hdr;
+	u8 source;
+	u8 on;
+} __packed;
+
+/*
+ * The endpoint setup that must precede source-on: it hands the AOC the stream
+ * format and the ring geometry so it knows how (and how fast) to consume.
+ */
+#define AOC_CMD_AUDIO_OUTPUT_EP_SETUP_ID	206
+#define AOC_CMD_AUDIO_OUTPUT_EP_SETUP2_ID	298
+#define AOC_EP_MODE_PLAYBACK			0
+#define AOC_WATERMARK_DEFAULT			48000
+#define AOC_WIDTH_16_BIT			1	/* enum BitsPerSample */
+#define AOC_WIDTH_32_BIT			3
+#define AOC_FRMT_FIXED_POINT			1	/* enum Format */
+#define AOC_SR_44K1HZ				4	/* enum SampleRate */
+#define AOC_SR_48KHZ				5
+
+struct aoc_chan_metadata {
+	u8 chan;
+	u8 bits;
+	u8 sr;
+	u8 format;
+	u8 offset;
+} __packed;
+
+struct aoc_ep_descriptor {
+	__le32 address;
+	__le32 watermark;
+	__le32 length;
+	struct aoc_chan_metadata metadata;
+	u8 channel;
+	u8 wraparound;
+} __packed;
+
+struct cmd_audio_output_ep_setup {
+	struct aoc_cmd_hdr hdr;
+	struct aoc_ep_descriptor d;
+	u8 mode;
+} __packed;
+
+struct cmd_audio_output_ep_setup2 {
+	struct aoc_cmd_hdr hdr;
+	u8 channel;
+	__le32 buffer_size;
+	__le32 period_size;
+	u8 mode;
+} __packed;
+
+/* Route a source to a sink; without this the source has nowhere to play. */
+#define AOC_CMD_AUDIO_OUTPUT_BIND_ID		271	/* the "bind2" form */
+#define AOC_SINK_SPEAKER			0	/* enum AUDIO_SINKS_ID */
+
+struct cmd_audio_output_bind {
+	struct aoc_cmd_hdr hdr;
+	u8 src;
+	u8 dst;
+	u8 bind;
+} __packed;
+
+/*
+ * Per-(source,sink) playback volume. The AOC boots each sink's mixer gain at a
+ * low default, so without this the speaker plays far quieter than Android --
+ * the stock HAL sets this on every stream (dhd aoc_audio_volume_set). The value
+ * is a 0..AOC_SPEAKER_VOLUME_MAX scale where MAX is unity (no attenuation); the
+ * sink's block id is the sink index + AOC_AUDIO_SINK_BLOCK_ID_BASE, the key is
+ * the source (entry point), component 0.
+ */
+#define AOC_CMD_AUDIO_OUTPUT_SET_PARAM_ID	209
+#define AOC_AUDIO_SINK_BLOCK_ID_BASE		16
+/*
+ * The telephony sink's processing block (sink 3).  Android configures it twice
+ * around a call, captured from this phone with the AoC command log
+ * unratelimited (CMD_AUDIO_OUTPUT_SET_PARAMETER, block/component/key/val):
+ *
+ *   19, 0,  16, 0    before the telephony path is built
+ *   19, 30, 16, 0    immediately after TELEPHONY_MODEM_START
+ *
+ * Nothing else in the capture touches block 19, and we were never sending it.
+ */
+#define AOC_TELEPHONY_SINK_BLOCK			19
+#define AOC_TELEPHONY_BLOCK_KEY			16
+#define AOC_TELEPHONY_COMPONENT_PRE		0
+#define AOC_TELEPHONY_COMPONENT_POST		30
+#define AOC_SPEAKER_VOLUME_MAX			1000	/* stock chip->volume */
+
+struct cmd_audio_output_set_param {
+	struct aoc_cmd_hdr hdr;
+	u8 block;
+	u8 component;
+	__le32 key;
+	__le32 val;
+} __packed;
+
+/*
+ * Capture is the mirror of playback: the AOC records from the mics into an
+ * audio_captureN ring (AOC_UP: the AOC writes, the AP reads), configured and
+ * started over its own control channel, audio_input_control.
+ */
+#define AOC_CAPTURE_SERVICE	"audio_capture0"
+#define AOC_INPUT_CTRL_SERVICE	"audio_input_control"
+#define AOC_CAPTURE_SOURCE	0	/* the entry point audio_capture0 feeds */
+
+#define AOC_CMD_AUDIO_INPUT_START_ID		208
+#define AOC_CMD_AUDIO_INPUT_STOP_ID		209
+#define AOC_CMD_AUDIO_INPUT_START_DATA_ID	293
+#define AOC_CMD_AUDIO_INPUT_MIC_PARAMS_ID	224
+#define AOC_CMD_AUDIO_INPUT_MIC_PARAMS2_ID	359
+#define AOC_MIC_SRC_AP				1	/* APInputProcessorInputIndex */
+#define AOC_MIC_PROCESS_RAW			0	/* APMicProcessIndex */
+#define AOC_MIC_PDM_MAX				4
+
+/*
+ * The mic boots muted: both gain stages sit at zero, so a recording is barely
+ * above the noise floor.  These are the values the stock record paths use.
+ */
+#define AOC_CMD_AUDIO_INPUT_SET_MIC_HP_GAIN_ID	254	/* high-power HW gain */
+#define AOC_CMD_AUDIO_INPUT_SET_PARAM_ID	233	/* generic input parameter */
+#define AOC_MIC_HW_GAIN_CB			200	/* mic preamp, centibels (20 dB) */
+#define AOC_MIC_REC_SOFT_GAIN_DB		22	/* record soft gain, dB */
+#define AOC_PARAM_BLOCK_MIC			136
+#define AOC_PARAM_COMP_REC_GAIN			30
+#define AOC_PARAM_KEY_DB			16
+
+/* Turn the AP mic source on or off (the "on" is the START command). */
+struct cmd_audio_input_start {
+	struct aoc_cmd_hdr hdr;
+	u8 mic_input_source;
+} __packed;
+
+/* The mics' format and lane mapping. */
+struct cmd_audio_input_mic_params {
+	struct aoc_cmd_hdr hdr;
+	struct aoc_chan_metadata format;
+	u8 pdm_mask;
+	u8 period_ms;
+	u8 num_periods;
+	u8 interleaving[AOC_MIC_PDM_MAX];
+	u8 sample_rate;
+	u8 mic_process_index;
+} __packed;
+
+/* The capture ring geometry (bytes), like the playback endpoint's setup2. */
+struct cmd_audio_input_mic_params2 {
+	struct aoc_cmd_hdr hdr;
+	u8 channel;
+	__le32 buffer_size;
+	__le32 period_size;
+} __packed;
+
+/* The mic preamp gain, in centibels. */
+struct cmd_audio_input_hw_gain {
+	struct aoc_cmd_hdr hdr;
+	__le32 gain_cb;
+} __packed;
+
+/* A generic input-processor parameter (here, the record soft gain). */
+struct cmd_audio_input_set_param {
+	struct aoc_cmd_hdr hdr;
+	u8 block;
+	u8 component;
+	__le32 key;
+	__le32 val;
+} __packed;
+
+struct aoc_audio {
+	struct device *aoc_dev;			/* the AOC platform device */
+	struct snd_soc_card card;
+	struct aoc_service *ctrl;		/* audio_output_control channel */
+	struct aoc_service *ctrl_in;		/* audio_input_control channel */
+	struct mutex cmd_lock;			/* serialises control commands */
+	struct completion cmd_done;		/* a control reply arrived */
+	int mic_hw_gain_cb;			/* mic preamp gain, centibels */
+	int mic_soft_gain_db;			/* record soft gain, dB */
+	/*
+	 * Speaker routes whose unbind waits for the amplifiers to power down:
+	 * the TDM clock goes with the last route, and the amplifiers cannot
+	 * finish their power-down sequence without it.
+	 */
+	struct mutex spk_lock;			/* spk_clk_on, spk_unbind */
+	bool spk_clk_on;			/* "AOC TDM Clock" is powered */
+	DECLARE_BITMAP(spk_unbind, 256);	/* by AOC source id */
+	struct delayed_work spk_unbind_work;	/* does the unbinds */
+};
+
+/* Per-open stream state. */
+struct aoc_audio_stream {
+	struct aoc_service *svc;
+	struct snd_pcm_substream *substream;
+	struct hrtimer tick;			/* the AOC does not interrupt us */
+	struct work_struct period_work;		/* the tick cannot enter the core */
+	u32 prev_consumed;
+	bool playback;
+	u8 source;				/* AOC entry point = PCM device */
+	bool voice;				/* the telephony endpoint */
+	u32 base;				/* AOC byte position at start */
+	snd_pcm_uframes_t pushed;		/* frames handed to the ring */
+	spinlock_t ring_lock;			/* serialises ring fill: .ack vs tick */
+};
+
+/*
+ * Recover our private data from a substream.  Not from the platform device's
+ * drvdata: snd_soc_register_card() overwrites that with the card pointer, so we
+ * go through the card, which is embedded in struct aoc_audio.
+ */
+static struct aoc_audio *substream_to_aud(struct snd_pcm_substream *substream)
+{
+	return container_of(snd_soc_substream_to_rtd(substream)->card,
+			    struct aoc_audio, card);
+}
+
+/*
+ * This component provides the TDM back-end's CPU DAI as well as the front-end's
+ * ring, so its PCM callbacks are invoked for the back-end too.  The back-end has
+ * no ring and no AOC endpoint of its own; only the front-end moves data.
+ */
+static bool aoc_pcm_is_be(struct snd_pcm_substream *substream)
+{
+	return snd_soc_substream_to_rtd(substream)->dai_link->no_pcm;
+}
+
+/* The AOC replied on the control channel. */
+static void aoc_audio_ctrl_isr(struct aoc_service *svc, void *priv)
+{
+	struct aoc_audio *aud = priv;
+
+	complete(&aud->cmd_done);
+}
+
+/*
+ * Send a control command and wait for its reply.  Runs in process context (the
+ * dai link is nonatomic), and is woken by the control channel's doorbell rather
+ * than by polling.
+ */
+static int aoc_audio_cmd_to(struct aoc_audio *aud, struct aoc_service *ctrl,
+			    const void *req, size_t req_len,
+			    void *rsp, size_t rsp_len, unsigned int timeout_ms)
+{
+	struct device *dev = aud->card.dev;
+	char drain[64];
+	unsigned int i;
+	int ret;
+
+	if (!ctrl) {
+		dev_err(dev, "no audio control channel\n");
+		return -ENODEV;
+	}
+
+	mutex_lock(&aud->cmd_lock);
+
+	/* Discard any stale replies left in the channel. */
+	while (aoc_service_can_read(ctrl))
+		aoc_service_read(ctrl, drain, sizeof(drain));
+
+	reinit_completion(&aud->cmd_done);
+	ret = aoc_service_write(ctrl, req, req_len);
+	if (ret < 0) {
+		dev_err(dev, "control write failed: %d\n", ret);
+		goto out;
+	}
+
+	if (!wait_for_completion_timeout(&aud->cmd_done,
+					 msecs_to_jiffies(timeout_ms))) {
+		dev_err(dev, "control command timed out (no reply)\n");
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+
+	/*
+	 * The reply lags the doorbell, so poll for it briefly rather than
+	 * reading once.  Its contents are not used -- draining the channel is
+	 * what matters -- so a command that never replies is not an error; the
+	 * next command clears any late reply above.
+	 */
+	for (i = 0; i < AOC_CMD_REPLY_TRIES; i++) {
+		if (aoc_service_can_read(ctrl)) {
+			aoc_service_read(ctrl, rsp, rsp_len);
+			break;
+		}
+		usleep_range(200, 400);
+	}
+	ret = 0;
+out:
+	mutex_unlock(&aud->cmd_lock);
+	return ret < 0 ? ret : 0;
+}
+
+static int aoc_audio_cmd_on(struct aoc_audio *aud, struct aoc_service *ctrl,
+			    const void *req, size_t req_len,
+			    void *rsp, size_t rsp_len)
+{
+	return aoc_audio_cmd_to(aud, ctrl, req, req_len, rsp, rsp_len,
+				AOC_CMD_TIMEOUT_MS);
+}
+
+/* The output control channel, for the playback commands. */
+static int aoc_audio_cmd(struct aoc_audio *aud, const void *req, size_t req_len,
+			 void *rsp, size_t rsp_len)
+{
+	return aoc_audio_cmd_on(aud, aud->ctrl, req, req_len, rsp, rsp_len);
+}
+
+/*
+ * The AP->AOC telephony prologue, replayed byte for byte from this phone
+ * running Android with the vendor driver's command log unratelimited
+ * (google-modules/aoc/alsa/aoc_alsa_hw.c, pr_notice_ratelimited -> pr_notice
+ * plus a print_hex_dump of the command).  The capture is gap-free: its cntr
+ * field runs 176..226 with no holes.  Payloads are exactly as sent, so that a
+ * stream identical to Android's can be tested and then bisected; anything we
+ * can explain gets its own helper, the rest stays opaque on purpose.
+ *
+ *   cntr 176  SET_PARAMETER   block 19 (telephony sink), component 0, key 16
+ *   cntr 177  DSP_MODE_SET    mode 2 (TELEPHONY)
+ *   cntr 178-182  sidetone EQ, five stages (1.0f/1.0f coefficients, stage last)
+ *   cntr 183-186  sidetone cfg get/set pairs (volume -96 then -90 dB)
+ *   cntr 187  OUTPUT_SOURCE   source 11 (Sidetone) on
+ *   cntr 188  OUTPUT_BIND     source 11 -> sink 0
+ * then mic start (cntr 189) and the sink bind (cntr 190) from their helpers,
+ * then:
+ *   cntr 191  [input] 0x00f9  mic/EQ parameter
+ *   cntr 192  [input] 0x00fe  mic high-power HW gain, 0
+ * then MODEM_START (cntr 193) and the block-19 component-30 write.
+ */
+struct aoc_voice_raw_cmd {
+	bool	input;		/* true: the input control channel */
+	u16	id;
+	u8	len;		/* payload bytes after the 8-byte header */
+	u8	pay[25];
+};
+
+static const struct aoc_voice_raw_cmd aoc_voice_pre[] = {
+	{ false, 0x00d1, 10, { 0x13, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },
+	{ false, 0x0115,  1, { 0x02 } },
+	/*
+	 * Android's sidetone chain (0x00f9 x5, 0x00f8/0x00f7 pairs) and its
+	 * source 11 (Sidetone) bind are deliberately NOT replayed.  Sidetone
+	 * is fed from a mic path we do not set up, so binding it to the
+	 * speaker sink only starves it: the AOC logs "[AHWSinkSPKR] SDT
+	 * underrun" once a second, and PCM_VALID stops advancing -- the CP
+	 * delivers a short burst of voice frames and then nothing, where
+	 * before it ticked once per 20 ms for the whole call.  It is also
+	 * route-specific on Android (earpiece only), so it is not part of the
+	 * modem downlink.
+	 */
+};
+
+
+static const struct aoc_voice_raw_cmd aoc_voice_post_bind[] = {
+	{ true,  0x00f9,  4, { 0x00, 0x00, 0x00, 0x00 } },
+	{ true,  0x00fe,  4, { 0x00, 0x00, 0x00, 0x00 } },
+};
+
+/* Undo of aoc_voice_pre's lasting effects, in reverse order. */
+static const struct aoc_voice_raw_cmd aoc_voice_teardown[] = {
+	{ false, 0x0115,  1, { 0x00 } },		/* DSP mode back to AMBIENT */
+};
+
+
+/* Replay a captured command table verbatim on its own control channel. */
+static int aoc_voice_replay(struct aoc_audio *aud,
+			    const struct aoc_voice_raw_cmd *tbl, size_t n)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < n; i++) {
+		struct {
+			struct aoc_cmd_hdr hdr;
+			u8 pay[25];
+		} __packed cmd = { };
+		char rsp[64];
+		size_t len = sizeof(cmd.hdr) + tbl[i].len;
+
+		cmd.hdr.type = AOC_CMD_TYPE_CMD;
+		cmd.hdr.len = cpu_to_le16(len);
+		cmd.hdr.id = cpu_to_le16(tbl[i].id);
+		memcpy(cmd.pay, tbl[i].pay, tbl[i].len);
+
+		ret = aoc_audio_cmd_on(aud,
+				       tbl[i].input ? aud->ctrl_in : aud->ctrl,
+				       &cmd, len, rsp, sizeof(rsp));
+		if (ret) {
+			dev_err(aud->card.dev,
+				"voice replay %#06x (%zu bytes) failed: %d\n",
+				tbl[i].id, len, ret);
+			return ret;
+		}
+	}
+	return 0;
+}
+
+/* Turn a playback source (entry point) on or off. */
+static int aoc_audio_source(struct aoc_audio *aud, u8 source, bool on)
+{
+	struct cmd_audio_output_source cmd = { };
+	char rsp[64];
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(sizeof(cmd));
+	cmd.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_OUTPUT_SOURCE_ID);
+	cmd.source = source;
+	cmd.on = on ? 1 : 0;
+	return aoc_audio_cmd(aud, &cmd, sizeof(cmd), rsp, sizeof(rsp));
+}
+
+/* Configure the playback endpoint's format and ring geometry (bytes). */
+static int aoc_audio_ep_setup(struct aoc_audio *aud, u8 source,
+			      unsigned int channels, unsigned int rate,
+			      unsigned int width, u32 buffer_bytes,
+			      u32 period_bytes)
+{
+	struct cmd_audio_output_ep_setup cmd = { };
+	struct cmd_audio_output_ep_setup2 cmd2 = { };
+	char rsp[64];
+	int ret;
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(sizeof(cmd));
+	cmd.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_OUTPUT_EP_SETUP_ID);
+	cmd.d.watermark = cpu_to_le32(AOC_WATERMARK_DEFAULT);
+	cmd.d.channel = source;
+	cmd.d.wraparound = 1;
+	cmd.d.metadata.chan = channels;
+	cmd.d.metadata.bits = (width == 32) ? AOC_WIDTH_32_BIT : AOC_WIDTH_16_BIT;
+	cmd.d.metadata.sr = (rate == 48000) ? AOC_SR_48KHZ : AOC_SR_44K1HZ;
+	cmd.d.metadata.format = AOC_FRMT_FIXED_POINT;
+	cmd.mode = AOC_EP_MODE_PLAYBACK;
+	ret = aoc_audio_cmd(aud, &cmd, sizeof(cmd), rsp, sizeof(rsp));
+	if (ret)
+		return ret;
+
+	cmd2.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd2.hdr.len = cpu_to_le16(sizeof(cmd2));
+	cmd2.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_OUTPUT_EP_SETUP2_ID);
+	cmd2.channel = source;
+	cmd2.buffer_size = cpu_to_le32(buffer_bytes);
+	cmd2.period_size = cpu_to_le32(period_bytes);
+	cmd2.mode = AOC_EP_MODE_PLAYBACK;
+	return aoc_audio_cmd(aud, &cmd2, sizeof(cmd2), rsp, sizeof(rsp));
+}
+
+struct cmd_audio_input_modem_input_start2 {
+	struct aoc_cmd_hdr hdr;
+	u8 mic_input_source;
+	u8 ref_input_source;
+} __packed;
+
+/* Start or stop the mic feeding the modem, with itself as the AEC reference. */
+static int aoc_voice_mic_set(struct aoc_audio *aud, bool on)
+{
+	struct cmd_audio_input_modem_input_start2 start = { };
+	struct aoc_cmd_hdr stop = { };
+	char rsp[64];
+
+	if (!aud->ctrl_in)
+		return -ENODEV;
+
+	if (!on) {
+		stop.type = AOC_CMD_TYPE_CMD;
+		stop.len = cpu_to_le16(sizeof(stop));
+		stop.id = cpu_to_le16(AOC_CMD_AUDIO_INPUT_MODEM_INPUT_STOP_ID);
+		return aoc_audio_cmd_on(aud, aud->ctrl_in, &stop, sizeof(stop),
+					rsp, sizeof(rsp));
+	}
+
+	start.hdr.type = AOC_CMD_TYPE_CMD;
+	start.hdr.len = cpu_to_le16(sizeof(start));
+	start.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_INPUT_MODEM_INPUT_START2_ID);
+	/*
+	 * Back to MODEM_MIC_INPUT_INDEX.  The vendor opens the telephony sink
+	 * with MODEM_INCALL_INPUT_INDEX (3, PORT_INCALL_TX) but switches to 0
+	 * moments later and runs the rest of the call there; we were sending 3
+	 * and leaving it, and PCM_VALID stopped advancing -- the CP delivered
+	 * no voice frames at all, where before it ticked once per 20 ms.
+	 */
+	start.mic_input_source = AOC_MODEM_MIC_INPUT_INDEX;
+	start.ref_input_source = AOC_MODEM_MIC_INPUT_INDEX;
+	return aoc_audio_cmd_on(aud, aud->ctrl_in, &start, sizeof(start), rsp,
+				sizeof(rsp));
+}
+
+struct cmd_audio_output_dsp_mode {
+	struct aoc_cmd_hdr hdr;
+	u8 mode;
+} __packed;
+
+/* Put the AOC's audio DSP into one of the AudioDSPMode processing modes. */
+static int aoc_audio_dsp_mode(struct aoc_audio *aud, u8 mode)
+{
+	struct cmd_audio_output_dsp_mode cmd = { };
+	char rsp[64];
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(sizeof(cmd));
+	cmd.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_OUTPUT_DSP_MODE_SET_ID);
+	cmd.mode = mode;
+	return aoc_audio_cmd_to(aud, aud->ctrl, &cmd, sizeof(cmd), rsp,
+				sizeof(rsp), AOC_CMD_DSP_MODE_TIMEOUT_MS);
+}
+
+/*
+ * Open or close the modem's audio flow.  A bare header: the command carries no
+ * payload, the AOC knows which endpoint it means.
+ */
+static int aoc_audio_modem(struct aoc_audio *aud, bool on)
+{
+	struct aoc_cmd_hdr cmd = { };
+	char rsp[64];
+
+	cmd.type = AOC_CMD_TYPE_CMD;
+	cmd.len = cpu_to_le16(sizeof(cmd));
+	cmd.id = cpu_to_le16(on ? AOC_CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_START_ID
+				: AOC_CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_STOP_ID);
+	return aoc_audio_cmd(aud, &cmd, sizeof(cmd), rsp, sizeof(rsp));
+}
+
+/* Bind (or unbind) a source to a sink. */
+static int aoc_audio_bind(struct aoc_audio *aud, u8 src, u8 dst, bool on)
+{
+	struct cmd_audio_output_bind cmd = { };
+	char rsp[64];
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(sizeof(cmd));
+	cmd.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_OUTPUT_BIND_ID);
+	cmd.src = src;
+	cmd.dst = dst;
+	cmd.bind = on ? 1 : 0;
+	return aoc_audio_cmd(aud, &cmd, sizeof(cmd), rsp, sizeof(rsp));
+}
+
+
+/* Set one block/component parameter on the AOC's output graph. */
+static int aoc_audio_set_param(struct aoc_audio *aud, u8 block, u8 component,
+			       u32 key, u32 val)
+{
+	struct cmd_audio_output_set_param cmd = { };
+	char rsp[64];
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(sizeof(cmd));
+	cmd.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_OUTPUT_SET_PARAM_ID);
+	cmd.block = block;
+	cmd.component = component;
+	cmd.key = cpu_to_le32(key);
+	cmd.val = cpu_to_le32(val);
+	return aoc_audio_cmd(aud, &cmd, sizeof(cmd), rsp, sizeof(rsp));
+}
+
+/* Set the mixer volume of a source into a sink (0..AOC_SPEAKER_VOLUME_MAX). */
+static int aoc_audio_out_volume(struct aoc_audio *aud, u8 src, u8 dst, u32 vol)
+{
+	struct cmd_audio_output_set_param cmd = { };
+	char rsp[64];
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(sizeof(cmd));
+	cmd.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_OUTPUT_SET_PARAM_ID);
+	cmd.block = dst + AOC_AUDIO_SINK_BLOCK_ID_BASE;
+	cmd.component = 0;
+	cmd.key = cpu_to_le32(src);
+	cmd.val = cpu_to_le32(vol);
+	return aoc_audio_cmd(aud, &cmd, sizeof(cmd), rsp, sizeof(rsp));
+}
+
+/*
+ * Lift the mic off its muted defaults: the analog preamp (HW gain, centibels)
+ * and the record soft gain (a digital dB boost the stock path always applies).
+ */
+static int aoc_audio_mic_gain(struct aoc_audio *aud)
+{
+	struct cmd_audio_input_hw_gain hw = { };
+	struct cmd_audio_input_set_param soft = { };
+	char rsp[64];
+	int ret;
+
+	if (!aud->ctrl_in)
+		return 0;
+
+	hw.hdr.type = AOC_CMD_TYPE_CMD;
+	hw.hdr.len = cpu_to_le16(sizeof(hw));
+	hw.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_INPUT_SET_MIC_HP_GAIN_ID);
+	hw.gain_cb = cpu_to_le32(aud->mic_hw_gain_cb);
+	ret = aoc_audio_cmd_on(aud, aud->ctrl_in, &hw, sizeof(hw), rsp,
+			       sizeof(rsp));
+	if (ret)
+		return ret;
+
+	soft.hdr.type = AOC_CMD_TYPE_CMD;
+	soft.hdr.len = cpu_to_le16(sizeof(soft));
+	soft.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_INPUT_SET_PARAM_ID);
+	soft.block = AOC_PARAM_BLOCK_MIC;
+	soft.component = AOC_PARAM_COMP_REC_GAIN;
+	soft.key = cpu_to_le32(AOC_PARAM_KEY_DB);
+	soft.val = cpu_to_le32(aud->mic_soft_gain_db);
+	return aoc_audio_cmd_on(aud, aud->ctrl_in, &soft, sizeof(soft), rsp,
+				sizeof(rsp));
+}
+
+/*
+ * Both mic gains are exposed as mixer controls, the way the stock stack drives
+ * them: the values are latched here and (re)sent to a running mic, so they can
+ * be swept live while recording.
+ */
+#define AOC_MIC_HW_GAIN_CB_MAX		400	/* generous headroom over stock's 130 */
+#define AOC_MIC_SOFT_GAIN_DB_MAX	40
+
+static int aoc_mic_gain_info(struct snd_kcontrol *kc,
+			     struct snd_ctl_elem_info *ui)
+{
+	ui->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	ui->count = 1;
+	ui->value.integer.min = 0;
+	ui->value.integer.max = (kc->private_value == AOC_PARAM_KEY_DB) ?
+				AOC_MIC_SOFT_GAIN_DB_MAX : AOC_MIC_HW_GAIN_CB_MAX;
+	return 0;
+}
+
+static int aoc_mic_gain_get(struct snd_kcontrol *kc,
+			    struct snd_ctl_elem_value *uc)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kc);
+	struct aoc_audio *aud = container_of(card, struct aoc_audio, card);
+
+	uc->value.integer.value[0] = (kc->private_value == AOC_PARAM_KEY_DB) ?
+				     aud->mic_soft_gain_db : aud->mic_hw_gain_cb;
+	return 0;
+}
+
+static int aoc_mic_gain_put(struct snd_kcontrol *kc,
+			    struct snd_ctl_elem_value *uc)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kc);
+	struct aoc_audio *aud = container_of(card, struct aoc_audio, card);
+	long val = uc->value.integer.value[0];
+	int *slot, max;
+
+	if (kc->private_value == AOC_PARAM_KEY_DB) {
+		slot = &aud->mic_soft_gain_db;
+		max = AOC_MIC_SOFT_GAIN_DB_MAX;
+	} else {
+		slot = &aud->mic_hw_gain_cb;
+		max = AOC_MIC_HW_GAIN_CB_MAX;
+	}
+	val = clamp(val, 0L, (long)max);
+	if (val == *slot)
+		return 0;
+
+	*slot = val;
+	aoc_audio_mic_gain(aud);	/* a no-op until the AOC is up */
+	return 1;
+}
+
+static const struct snd_kcontrol_new aoc_mic_controls[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Mic HW Gain (cB)",
+		.info = aoc_mic_gain_info,
+		.get = aoc_mic_gain_get,
+		.put = aoc_mic_gain_put,
+		.private_value = AOC_PARAM_KEY_DB + 1,	/* != the soft-gain tag */
+	},
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Mic Record Soft Gain (dB)",
+		.info = aoc_mic_gain_info,
+		.get = aoc_mic_gain_get,
+		.put = aoc_mic_gain_put,
+		.private_value = AOC_PARAM_KEY_DB,
+	},
+};
+
+/* Configure the mics' format and the capture ring geometry (bytes). */
+static int aoc_audio_mic_setup(struct aoc_audio *aud, u8 channel,
+			       unsigned int channels, unsigned int rate,
+			       unsigned int width, u32 buffer_bytes,
+			       u32 period_bytes)
+{
+	struct cmd_audio_input_mic_params cmd = { };
+	struct cmd_audio_input_mic_params2 cmd2 = { };
+	char rsp[64];
+	unsigned int i;
+	int ret;
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(sizeof(cmd));
+	cmd.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_INPUT_MIC_PARAMS_ID);
+	cmd.format.chan = channels;
+	cmd.format.bits = (width == 32) ? AOC_WIDTH_32_BIT : AOC_WIDTH_16_BIT;
+	cmd.format.sr = (rate == 48000) ? AOC_SR_48KHZ : AOC_SR_44K1HZ;
+	cmd.format.format = AOC_FRMT_FIXED_POINT;
+	/* One built-in mic per requested channel, on consecutive PDM lanes. */
+	for (i = 0; i < AOC_MIC_PDM_MAX; i++)
+		cmd.interleaving[i] = (i < channels) ? i : 0xff;
+	cmd.pdm_mask = (1u << channels) - 1;
+	cmd.period_ms = 10;
+	cmd.num_periods = 4;
+	cmd.sample_rate = cmd.format.sr;
+	cmd.mic_process_index = AOC_MIC_PROCESS_RAW;
+	ret = aoc_audio_cmd_on(aud, aud->ctrl_in, &cmd, sizeof(cmd), rsp,
+			       sizeof(rsp));
+	if (ret)
+		return ret;
+
+	cmd2.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd2.hdr.len = cpu_to_le16(sizeof(cmd2));
+	cmd2.hdr.id = cpu_to_le16(AOC_CMD_AUDIO_INPUT_MIC_PARAMS2_ID);
+	cmd2.channel = channel;
+	cmd2.buffer_size = cpu_to_le32(buffer_bytes);
+	cmd2.period_size = cpu_to_le32(period_bytes);
+	ret = aoc_audio_cmd_on(aud, aud->ctrl_in, &cmd2, sizeof(cmd2), rsp,
+			       sizeof(rsp));
+	if (ret)
+		return ret;
+
+	return aoc_audio_mic_gain(aud);
+}
+
+/* Start or stop the AP mic capture. */
+static int aoc_audio_mic(struct aoc_audio *aud, bool on)
+{
+	struct cmd_audio_input_start cmd = { };
+	struct aoc_cmd_hdr data = { };
+	char rsp[64];
+	int ret;
+
+	cmd.hdr.type = AOC_CMD_TYPE_CMD;
+	cmd.hdr.len = cpu_to_le16(on ? sizeof(cmd) : sizeof(cmd.hdr));
+	cmd.hdr.id = cpu_to_le16(on ? AOC_CMD_AUDIO_INPUT_START_ID :
+				      AOC_CMD_AUDIO_INPUT_STOP_ID);
+	cmd.mic_input_source = AOC_MIC_SRC_AP;
+	/* the stop command is just the header */
+	ret = aoc_audio_cmd_on(aud, aud->ctrl_in, &cmd,
+			       on ? sizeof(cmd) : sizeof(cmd.hdr),
+			       rsp, sizeof(rsp));
+	if (ret || !on)
+		return ret;
+
+	/*
+	 * Starting the mic processor is not enough: this second command begins
+	 * the flow of recorded data into the capture ring.  Stopping the input
+	 * above ends it, so there is no matching stop here.
+	 */
+	data.type = AOC_CMD_TYPE_CMD;
+	data.len = cpu_to_le16(sizeof(data));
+	data.id = cpu_to_le16(AOC_CMD_AUDIO_INPUT_START_DATA_ID);
+	return aoc_audio_cmd_on(aud, aud->ctrl_in, &data, sizeof(data),
+				rsp, sizeof(rsp));
+}
+
+/*
+ * Ask the AOC what it makes of the speaker.  The AP can see that the AOC is
+ * draining the ring and clocking the TDM, but not whether it is putting
+ * anything on it; this is the only view of that.
+ */
+static const struct snd_pcm_hardware aoc_pcm_hw = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S32_LE,
+	.rates = SNDRV_PCM_RATE_44100 | SNDRV_PCM_RATE_48000,
+	.rate_min = 44100,
+	.rate_max = 48000,
+	.channels_min = 1,
+	.channels_max = 2,
+	.buffer_bytes_max = AOC_PCM_BUFFER_BYTES,
+	.period_bytes_min = 256,
+	.period_bytes_max = 65536,
+	.periods_min = 2,
+	.periods_max = 64,
+};
+
+/*
+ * The telephony front end, which is not a speaker stream and must not inherit
+ * speaker constraints.  Call media is 16 kHz mono -- the rate the CP decodes
+ * AMR-WB to and hands the AOC -- and tegu-audio opens this endpoint at exactly
+ * 16000/1/S16_LE on a phone where call audio works.  We were opening it at
+ * 48000/2, the speaker's rate, which is not a configuration the voice path
+ * ever has.
+ *
+ * Nothing is written here, so the buffer sizes only have to be legal.
+ */
+static const struct snd_pcm_hardware aoc_voice_hw = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	.rates = SNDRV_PCM_RATE_16000,
+	.rate_min = 16000,
+	.rate_max = 16000,
+	.channels_min = 1,
+	.channels_max = 1,
+	.buffer_bytes_max = AOC_PCM_BUFFER_BYTES,
+	.period_bytes_min = 256,
+	.period_bytes_max = 65536,
+	.periods_min = 2,
+	.periods_max = 64,
+};
+
+/*
+ * The AOC does not interrupt as it drains a playback ring: it just moves the
+ * read pointer.  Poll it, and tell the core how far it has got.
+ */
+static void aoc_pcm_push(struct aoc_audio_stream *s);
+static void aoc_pcm_pull(struct aoc_audio_stream *s);
+
+static void aoc_pcm_period_work(struct work_struct *w)
+{
+	struct aoc_audio_stream *s = container_of(w, struct aoc_audio_stream,
+						  period_work);
+
+	/* move the data first: top the playback ring up, or drain the capture ring */
+	if (s->playback)
+		aoc_pcm_push(s);
+	else
+		aoc_pcm_pull(s);
+	snd_pcm_period_elapsed(s->substream);
+}
+
+static enum hrtimer_restart aoc_pcm_tick(struct hrtimer *t)
+{
+	struct aoc_audio_stream *s = container_of(t, struct aoc_audio_stream,
+						  tick);
+	u32 consumed;
+
+	hrtimer_forward_now(t, ns_to_ktime(AOC_PCM_TICK_NS));
+
+	consumed = aoc_service_progress(s->svc, s->playback);
+	if (consumed != s->prev_consumed) {
+		s->prev_consumed = consumed;
+		/* the link is nonatomic: the core must not be entered here */
+		schedule_work(&s->period_work);
+	}
+	return HRTIMER_RESTART;
+}
+
+/*
+ * What to bind to the sink, and to set the mixer volume of: the modem's
+ * downlink for a call, the endpoint's own ring for a stream.
+ */
+static u8 aoc_stream_route_src(const struct aoc_audio_stream *s)
+{
+	return s->voice ? AOC_SRC_TELEPHONY_DOWNLINK : s->source;
+}
+
+/* The telephony front end, told apart by its link rather than its direction. */
+static bool aoc_pcm_is_voice(struct snd_pcm_substream *substream)
+{
+	const char *name = snd_soc_substream_to_rtd(substream)->dai_link->name;
+
+	return !strcmp(name, "aoc-voice");
+}
+
+static int aoc_pcm_open(struct snd_soc_component *comp,
+			struct snd_pcm_substream *substream)
+{
+	struct aoc_audio *aud = substream_to_aud(substream);
+	bool playback = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
+	bool voice;
+	const char *name;
+	struct aoc_audio_stream *s;
+	struct aoc_service *svc;
+
+	if (aoc_pcm_is_be(substream))
+		return 0;
+
+	voice = aoc_pcm_is_voice(substream);
+	if (voice)
+		name = AOC_VOICE_SERVICE;
+	else
+		name = playback ? AOC_PLAYBACK_SERVICE : AOC_CAPTURE_SERVICE;
+
+	svc = aoc_service_find(aud->aoc_dev, name);
+	if (!svc)
+		return dev_err_probe(comp->dev, -ENODEV, "no %s service\n", name);
+
+	s = kzalloc(sizeof(*s), GFP_KERNEL);
+	if (!s)
+		return -ENOMEM;
+	s->svc = svc;
+	s->substream = substream;
+	s->playback = playback;
+	spin_lock_init(&s->ring_lock);
+	hrtimer_setup(&s->tick, aoc_pcm_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	INIT_WORK(&s->period_work, aoc_pcm_period_work);
+	s->voice = voice;
+	if (voice)
+		s->source = AOC_VOICE_SOURCE;
+	else
+		s->source = playback ? AOC_PLAYBACK_SOURCE : AOC_CAPTURE_SOURCE;
+	substream->runtime->private_data = s;
+
+	snd_soc_set_runtime_hwparams(substream,
+				     voice ? &aoc_voice_hw : &aoc_pcm_hw);
+	return 0;
+}
+
+static int aoc_pcm_close(struct snd_soc_component *comp,
+			 struct snd_pcm_substream *substream)
+{
+	struct aoc_audio_stream *s = substream->runtime->private_data;
+
+	if (s) {
+		hrtimer_cancel(&s->tick);
+		cancel_work_sync(&s->period_work);
+		kfree(s);
+		substream->runtime->private_data = NULL;
+	}
+	return 0;
+}
+
+static int aoc_pcm_new(struct snd_soc_component *comp,
+		       struct snd_soc_pcm_runtime *rtd)
+{
+	if (rtd->dai_link->no_pcm)
+		return 0;
+
+	/* The PCM buffer is a plain staging buffer; .ack copies it to the ring. */
+	snd_pcm_set_managed_buffer_all(rtd->pcm, SNDRV_DMA_TYPE_VMALLOC,
+				       comp->dev, AOC_PCM_BUFFER_BYTES,
+				       AOC_PCM_BUFFER_BYTES);
+	return 0;
+}
+
+static int aoc_pcm_prepare(struct snd_soc_component *comp,
+			   struct snd_pcm_substream *substream)
+{
+	struct aoc_audio_stream *s = substream->runtime->private_data;
+
+	if (aoc_pcm_is_be(substream))
+		return 0;
+
+	if (!s->playback) {
+		unsigned int remaining = AOC_PCM_BUFFER_BYTES;
+		char discarded[256];
+		int ret;
+
+		/* No old capture work may consume bytes across a format change. */
+		hrtimer_cancel(&s->tick);
+		cancel_work_sync(&s->period_work);
+		/*
+		 * The firmware ring survives PCM close.  Discard the previous
+		 * stream's samples before interpreting bytes in the new format.
+		 * Bound the drain so a producer that fails to stop cannot hang
+		 * prepare.
+		 */
+		while (remaining && aoc_service_can_read(s->svc)) {
+			ret = aoc_service_read(s->svc, discarded,
+					       min_t(unsigned int, remaining,
+						     sizeof(discarded)));
+			if (ret == -ENODATA)
+				break;
+			if (ret <= 0)
+				return ret ? ret : -EIO;
+			remaining -= ret;
+		}
+		if (aoc_service_can_read(s->svc))
+			return -EBUSY;
+	}
+
+	s->base = aoc_service_progress(s->svc, s->playback);
+	s->prev_consumed = s->base;
+	s->pushed = 0;
+	return 0;
+}
+
+/* The application committed frames up to appl_ptr; hand the new ones to the ring. */
+/*
+ * Hand the ring whatever the application has committed and the AOC has already
+ * read past.  Called both when userspace writes and from the poll: the ring
+ * holds well under a period, so waiting for the next write would starve it.
+ */
+static void aoc_pcm_push(struct aoc_audio_stream *s)
+{
+	struct snd_pcm_runtime *rt = s->substream->runtime;
+	snd_pcm_uframes_t appl;
+	unsigned long flags;
+
+	if (!s->playback)
+		return;
+
+	/* .ack (a userspace write) and the refill work both call this.  Without
+	 * serialisation they race: both read the same s->pushed, write the same
+	 * staging frames into the ring twice, and double-advance the pointer,
+	 * which the AOC replays as garbled ("robotic") audio with buzzes under
+	 * load.  aoc_service_write only memcpys into the ring and rings a
+	 * doorbell (no sleep), so holding a spinlock across it is fine.
+	 */
+	spin_lock_irqsave(&s->ring_lock, flags);
+	appl = READ_ONCE(rt->control->appl_ptr);
+	while (s->pushed < appl) {
+		snd_pcm_uframes_t off = s->pushed % rt->buffer_size;
+		snd_pcm_uframes_t n = min_t(snd_pcm_uframes_t, appl - s->pushed,
+					    rt->buffer_size - off);
+		int nbytes = frames_to_bytes(rt, n);
+		int w = aoc_service_write(s->svc,
+					  rt->dma_area + frames_to_bytes(rt, off),
+					  nbytes);
+
+		if (w <= 0)			/* full: the AOC has not read on */
+			break;
+		s->pushed += bytes_to_frames(rt, w);
+		if (w < nbytes)
+			break;
+	}
+	spin_unlock_irqrestore(&s->ring_lock, flags);
+}
+
+/*
+ * Drain whatever the AOC has recorded into the ring, into the PCM buffer, and
+ * report how far the capture has got.  Runs from the poll only; there is no
+ * application ack for capture.
+ */
+static void aoc_pcm_pull(struct aoc_audio_stream *s)
+{
+	struct snd_pcm_runtime *rt = s->substream->runtime;
+
+	if (s->playback)
+		return;
+
+	while (aoc_service_can_read(s->svc)) {
+		snd_pcm_uframes_t off = s->pushed % rt->buffer_size;
+		int room = frames_to_bytes(rt, rt->buffer_size - off);
+		int r = aoc_service_read(s->svc,
+					 rt->dma_area + frames_to_bytes(rt, off),
+					 room);
+
+		if (r <= 0)
+			break;
+		s->pushed += bytes_to_frames(rt, r);
+	}
+}
+
+static int aoc_pcm_ack(struct snd_soc_component *comp,
+		       struct snd_pcm_substream *substream)
+{
+	struct aoc_audio_stream *s = substream->runtime->private_data;
+
+	if (aoc_pcm_is_be(substream))
+		return 0;
+
+	aoc_pcm_push(s);
+	return 0;
+}
+
+static snd_pcm_uframes_t aoc_pcm_pointer(struct snd_soc_component *comp,
+					 struct snd_pcm_substream *substream)
+{
+	struct snd_pcm_runtime *rt = substream->runtime;
+	struct aoc_audio_stream *s = rt->private_data;
+	u32 buf_bytes = frames_to_bytes(rt, rt->buffer_size);
+	u32 pos;
+
+	/* Capture position is what we have moved into the buffer ourselves. */
+	if (!s->playback)
+		return s->pushed % rt->buffer_size;
+
+	pos = aoc_service_progress(s->svc, s->playback) - s->base;
+	return bytes_to_frames(rt, pos % buf_bytes);
+}
+
+/* Program the AOC endpoint before it is started, from the negotiated format. */
+static int aoc_pcm_hw_params(struct snd_soc_component *comp,
+			     struct snd_pcm_substream *substream,
+			     struct snd_pcm_hw_params *params)
+{
+	struct aoc_audio *aud = substream_to_aud(substream);
+	struct aoc_audio_stream *s = substream->runtime->private_data;
+	int ret;
+
+	if (aoc_pcm_is_be(substream))
+		return 0;
+
+	if (!s->playback) {
+		ret = aoc_audio_mic_setup(aud, s->source, params_channels(params),
+					  params_rate(params), params_width(params),
+					  params_buffer_bytes(params),
+					  params_period_bytes(params));
+		if (ret)
+			dev_err(comp->dev, "mic setup failed: %d\n", ret);
+		return ret;
+	}
+
+	/*
+	 * A stream describes its ring to the AOC before anything is bound to
+	 * it.  Telephony has no ring to describe - nothing is ever written to
+	 * the endpoint - and the AOC does not answer the command for it at all,
+	 * which times out and fails the whole hw_params.  The vendor stack
+	 * never issues it either: its telephony path is separate from the one
+	 * that sets endpoints up, and only real streams reach the latter.
+	 */
+	if (!s->voice) {
+		ret = aoc_audio_ep_setup(aud, s->source,
+					 params_channels(params),
+					 params_rate(params),
+					 params_width(params),
+					 params_buffer_bytes(params),
+					 params_period_bytes(params));
+		if (ret) {
+			dev_err(comp->dev, "endpoint setup failed: %d\n", ret);
+			return ret;
+		}
+	}
+
+	/*
+	 * Route the source to the speaker here rather than at trigger: this is
+	 * what makes the AOC clock its TDM, and the amplifiers are powered up
+	 * before the trigger and will not complete their own power-up until
+	 * they can lock to that clock.
+	 */
+	/* The DSP wants a mic source live before it will bind the sink. */
+	if (s->voice) {
+		ret = aoc_voice_replay(aud, aoc_voice_pre,
+				       ARRAY_SIZE(aoc_voice_pre));
+		if (ret)
+			return ret;
+		ret = aoc_voice_mic_set(aud, true);
+		if (ret) {
+			dev_err(comp->dev, "call mic start failed: %d\n", ret);
+			aoc_voice_replay(aud, aoc_voice_teardown,
+					 ARRAY_SIZE(aoc_voice_teardown));
+			aoc_audio_dsp_mode(aud, AOC_DSP_MODE_AMBIENT);
+			return ret;
+		}
+	}
+
+	/* A route still bound from the last stream needs no second bind. */
+	mutex_lock(&aud->spk_lock);
+	ret = test_and_clear_bit(aoc_stream_route_src(s), aud->spk_unbind) ? 0 :
+	      aoc_audio_bind(aud, aoc_stream_route_src(s), AOC_SINK_SPEAKER,
+			     true);
+	mutex_unlock(&aud->spk_lock);
+	if (ret) {
+		dev_err(comp->dev, "speaker bind failed: %d\n", ret);
+		if (s->voice) {
+			aoc_voice_mic_set(aud, false);
+			aoc_voice_replay(aud, aoc_voice_teardown,
+					 ARRAY_SIZE(aoc_voice_teardown));
+			aoc_audio_dsp_mode(aud, AOC_DSP_MODE_AMBIENT);
+		}
+		return ret;
+	}
+
+	/* cntr 191-192: the input-channel pair Android sends after the bind. */
+	if (s->voice) {
+		ret = aoc_voice_replay(aud, aoc_voice_post_bind,
+				       ARRAY_SIZE(aoc_voice_post_bind));
+		if (ret)
+			return ret;
+	}
+
+	/*
+	 * Lift the speaker off the AOC's quiet boot default to unity, matching
+	 * the stock HAL -- otherwise full-scale ALSA output is a fraction of the
+	 * loudness Android reaches.
+	 *
+	 * Not for a call: the AOC does not answer this for the telephony
+	 * source, so asking kills the open on a timeout, and the vendor's
+	 * telephony path sets no mixer gain at all.  A call's level belongs to
+	 * the modem and the amplifiers, not to the AOC's mixer.
+	 */
+	if (!s->voice) {
+		ret = aoc_audio_out_volume(aud, aoc_stream_route_src(s),
+					   AOC_SINK_SPEAKER,
+					   AOC_SPEAKER_VOLUME_MAX);
+		if (ret)
+			dev_err(comp->dev, "speaker volume set failed: %d\n",
+				ret);
+	}
+	return ret;
+}
+
+static int aoc_pcm_hw_free(struct snd_soc_component *comp,
+			   struct snd_pcm_substream *substream)
+{
+	struct aoc_audio *aud = substream_to_aud(substream);
+	struct aoc_audio_stream *s = substream->runtime->private_data;
+	int ret;
+
+	if (aoc_pcm_is_be(substream) || !s->playback)
+		return 0;
+
+	/*
+	 * hw_free runs before the close that powers the amplifiers down, so
+	 * while they are up, leave the route - and with it the TDM clock - to
+	 * aoc_tdm_clk_event().  A call's route keeps its strict teardown order.
+	 */
+	mutex_lock(&aud->spk_lock);
+	if (aud->spk_clk_on && !s->voice) {
+		set_bit(aoc_stream_route_src(s), aud->spk_unbind);
+		ret = 0;
+	} else {
+		ret = aoc_audio_bind(aud, aoc_stream_route_src(s),
+				     AOC_SINK_SPEAKER, false);
+	}
+	mutex_unlock(&aud->spk_lock);
+	/* Reverse of hw_params: the sink goes first, then the mic it needed. */
+	if (s->voice) {
+		int mic = aoc_voice_mic_set(aud, false);
+
+		if (mic && !ret)
+			ret = mic;
+		aoc_voice_replay(aud, aoc_voice_teardown,
+				 ARRAY_SIZE(aoc_voice_teardown));
+		aoc_audio_dsp_mode(aud, AOC_DSP_MODE_AMBIENT);
+	}
+	return ret;
+}
+
+/* Start/stop the AOC pulling from the ring (the dai link is nonatomic). */
+static int aoc_pcm_trigger(struct snd_soc_component *comp,
+			   struct snd_pcm_substream *substream, int cmd)
+{
+	struct aoc_audio *aud = substream_to_aud(substream);
+	struct aoc_audio_stream *s = substream->runtime->private_data;
+	bool on;
+	int ret;
+
+	if (aoc_pcm_is_be(substream))
+		return 0;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		on = true;
+		break;
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+		on = false;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (on)
+		hrtimer_start(&s->tick, ns_to_ktime(AOC_PCM_TICK_NS),
+			      HRTIMER_MODE_REL);
+	else
+		hrtimer_try_to_cancel(&s->tick);
+
+	/*
+	 * Capture starts/stops the mics; playback's route is already up.
+	 *
+	 * Telephony has no entry point to switch on.  Nothing configured one -
+	 * there is no ring to describe - and the AOC says so when asked:
+	 * "Entrypoint GP_2 is not configured and cannot be started".  The
+	 * endpoint is the route, and the route is already bound.
+	 */
+	if (!s->playback)
+		ret = aoc_audio_mic(aud, on);
+	else if (!s->voice)
+		ret = aoc_audio_source(aud, s->source, on);
+	else
+		ret = 0;
+	if (ret)
+		return ret;
+
+	/*
+	 * The modem's flow is opened once the endpoint it feeds is running, and
+	 * closed before it stops.  The vendor stack starts it from prepare
+	 * instead; here it rides the trigger, which is where the endpoint it
+	 * depends on is started and stopped, and so cannot be left open by a
+	 * prepare that runs twice.
+	 */
+	if (s->voice) {
+		ret = aoc_audio_modem(aud, on);
+		if (!ret && on)
+			ret = aoc_audio_set_param(aud,
+						  AOC_TELEPHONY_SINK_BLOCK,
+						  AOC_TELEPHONY_COMPONENT_POST,
+						  AOC_TELEPHONY_BLOCK_KEY, 0);
+	}
+
+	dev_dbg(comp->dev, "%s %s: %d\n",
+		s->voice ? "voice" : s->playback ? "playback" : "capture",
+		on ? "start" : "stop", ret);
+	return ret;
+}
+
+static const struct snd_soc_component_driver aoc_component = {
+	.name = "aoc-pcm",
+	/* Honour each dai_link's .id as its PCM device number. */
+	.use_dai_pcm_id = 1,
+	.open = aoc_pcm_open,
+	.close = aoc_pcm_close,
+	.pcm_new = aoc_pcm_new,
+	.hw_params = aoc_pcm_hw_params,
+	.hw_free = aoc_pcm_hw_free,
+	.prepare = aoc_pcm_prepare,
+	.trigger = aoc_pcm_trigger,
+	.ack = aoc_pcm_ack,
+	.pointer = aoc_pcm_pointer,
+};
+
+static struct snd_soc_dai_driver aoc_dais[] = {
+	{
+		.name = "aoc-fe",
+		.playback = {
+			.stream_name = "AOC Playback",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_44100 | SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S32_LE,
+		},
+		.capture = {
+			.stream_name = "AOC Capture",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = SNDRV_PCM_RATE_44100 | SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S32_LE,
+		},
+	},
+	{
+		/*
+		 * The telephony front end's own DAI.  It could not share the
+		 * playback one: two dynamic front ends on a single DAI contend
+		 * for its one stream, and a call has to be able to coexist with
+		 * whatever else is playing.
+		 */
+		.name = "aoc-voice-fe",
+		.playback = {
+			.stream_name = "AOC Voice",
+			/* Call media is 16 kHz mono; see aoc_voice_hw. */
+			.channels_min = 1,
+			.channels_max = 1,
+			.rates = SNDRV_PCM_RATE_16000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+		},
+	},
+	{
+		/*
+		 * The AOC's TDM_0 port.  The AOC drives the wire from its own
+		 * firmware, so this DAI carries no data and needs no ops; it
+		 * exists so the amplifiers have a back-end to hang off and get
+		 * configured against.
+		 */
+		.name = "aoc-tdm0",
+		.playback = {
+			.stream_name = "TDM_0_RX Playback",
+			.channels_min = AOC_TDM0_CHANNELS,
+			.channels_max = AOC_TDM0_CHANNELS,
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S24_LE,
+		},
+	},
+};
+
+/*
+ * The amplifiers need the TDM clock until their power-down completes (they
+ * poll for PDN_DONE, which never comes without it), but DAPM powers them down
+ * only after the stream's hw_free has unbound the route that runs the clock.
+ * This supply sits behind the back end, so DAPM powers it down after the
+ * amplifiers, and only then are the unbinds hw_free deferred done.
+ *
+ * Then a little later, not at once: a client probing the device (wireplumber
+ * after every resume) opens, prepares and closes it several times within a
+ * millisecond, and binding the route again while the AOC is still stopping
+ * it leaves the amplifiers without a clock.  A route taken back by
+ * hw_params in the meantime is simply kept.  The work is freezable, so it
+ * never talks to the AOC across system sleep.
+ */
+#define AOC_SPK_UNBIND_DELAY_MS	500
+
+static void aoc_spk_unbind_work(struct work_struct *work)
+{
+	struct aoc_audio *aud = container_of(to_delayed_work(work),
+					     struct aoc_audio, spk_unbind_work);
+	unsigned int src;
+	int ret;
+
+	mutex_lock(&aud->spk_lock);
+	if (!aud->spk_clk_on) {
+		for_each_set_bit(src, aud->spk_unbind, 256) {
+			clear_bit(src, aud->spk_unbind);
+			ret = aoc_audio_bind(aud, src, AOC_SINK_SPEAKER, false);
+			if (ret)
+				dev_err(aud->card.dev,
+					"speaker unbind %u failed: %d\n",
+					src, ret);
+		}
+	}
+	mutex_unlock(&aud->spk_lock);
+}
+
+static int aoc_tdm_clk_event(struct snd_soc_dapm_widget *w,
+			     struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_card *card = snd_soc_dapm_to_card(w->dapm);
+	struct aoc_audio *aud = container_of(card, struct aoc_audio, card);
+
+	mutex_lock(&aud->spk_lock);
+	aud->spk_clk_on = SND_SOC_DAPM_EVENT_ON(event);
+	if (!aud->spk_clk_on && !bitmap_empty(aud->spk_unbind, 256))
+		mod_delayed_work(system_freezable_wq, &aud->spk_unbind_work,
+				 msecs_to_jiffies(AOC_SPK_UNBIND_DELAY_MS));
+	mutex_unlock(&aud->spk_lock);
+	return 0;
+}
+
+static void aoc_spk_unbind_cancel(void *data)
+{
+	struct aoc_audio *aud = data;
+
+	cancel_delayed_work_sync(&aud->spk_unbind_work);
+}
+
+static const struct snd_soc_dapm_widget aoc_dapm_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("AOC TDM Clock", SND_SOC_NOPM, 0, 0,
+			    aoc_tdm_clk_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+};
+
+/*
+ * Both front ends feed the TDM the AOC clocks out.  The telephony one carries
+ * no samples, but it needs the same route: it is what brings the back end up,
+ * and with it the amplifiers.
+ */
+static const struct snd_soc_dapm_route aoc_dapm_routes[] = {
+	{ "TDM_0_RX Playback", NULL, "AOC Playback" },
+	{ "TDM_0_RX Playback", NULL, "AOC Voice" },
+	{ "TDM_0_RX Playback", NULL, "AOC TDM Clock" },
+};
+
+/*
+ * Pin the back-end to the wire, not to whatever the application opened: the AOC
+ * mixes and resamples into a TDM frame that does not change.
+ */
+static int aoc_tdm0_fixup(struct snd_soc_pcm_runtime *rtd,
+			  struct snd_pcm_hw_params *params)
+{
+	struct snd_interval *rate =
+		hw_param_interval(params, SNDRV_PCM_HW_PARAM_RATE);
+	struct snd_interval *channels =
+		hw_param_interval(params, SNDRV_PCM_HW_PARAM_CHANNELS);
+	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+
+	rate->min = rate->max = AOC_TDM0_RATE;
+	channels->min = channels->max = AOC_TDM0_CHANNELS;
+	snd_mask_none(fmt);
+	snd_mask_set_format(fmt, AOC_TDM0_FORMAT);
+	return 0;
+}
+
+static int aoc_tdm0_hw_params(struct snd_pcm_substream *substream,
+			      struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	unsigned int bclk = params_rate(params) * AOC_TDM0_SLOTS *
+			    AOC_TDM0_SLOT_WIDTH;
+	struct snd_soc_dai *codec_dai;
+	int i, ret;
+
+	for_each_rtd_codec_dais(rtd, i, codec_dai) {
+		/*
+		 * Slot 0 carries the left channel and slot 1 the right, and the
+		 * speakers node lists the left amplifier first.  The other slot
+		 * goes to an amplifier's second receive channel, which is what
+		 * its firmware wants for cross-channel work.
+		 */
+		bool right = i == 1;
+		unsigned int rx_slot[2] = { right, !right };
+
+		/*
+		 * The AOC owns the clocks, so the amplifiers recover theirs from
+		 * the bit clock.  The component call points the PLL at it; the
+		 * DAI call tells the clock monitor what to expect.
+		 */
+		ret = snd_soc_component_set_sysclk(codec_dai->component,
+						   CS35L41_CLKID_SCLK, 0, bclk,
+						   SND_SOC_CLOCK_IN);
+		if (ret)
+			return ret;
+
+		ret = snd_soc_dai_set_sysclk(codec_dai, CS35L41_CLKID_SCLK, bclk,
+					     SND_SOC_CLOCK_IN);
+		if (ret)
+			return ret;
+
+		ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL,
+						  ARRAY_SIZE(rx_slot), rx_slot);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static const struct snd_soc_ops aoc_tdm0_ops = {
+	.hw_params = aoc_tdm0_hw_params,
+};
+
+static struct snd_soc_dai_link_component aoc_fe_cpu = { .dai_name = "aoc-fe" };
+static struct snd_soc_dai_link_component aoc_cap_cpu = { .dai_name = "aoc-fe" };
+static struct snd_soc_dai_link_component aoc_voice_cpu = { .dai_name = "aoc-voice-fe" };
+static struct snd_soc_dai_link_component aoc_be_cpu = { .dai_name = "aoc-tdm0" };
+static struct snd_soc_dai_link_component aoc_platform;
+
+static struct snd_soc_dai_link aoc_dai_links[] = {
+	{
+		.name = "aoc-playback0",
+		.stream_name = "aoc-playback0",
+		.id = 0,
+		.cpus = &aoc_fe_cpu,
+		.num_cpus = 1,
+		.codecs = &snd_soc_dummy_dlc,
+		.num_codecs = 1,
+		.platforms = &aoc_platform,
+		.num_platforms = 1,
+		.dynamic = 1,
+		.playback_only = 1,
+		/* control commands round-trip to the AOC, so the trigger must sleep */
+		.nonatomic = true,
+	},
+	{
+		/*
+		 * Capture is a plain PCM: the AOC records the mics into the ring
+		 * on its own once started, with no back-end to route.
+		 */
+		.name = "aoc-capture0",
+		.stream_name = "aoc-capture0",
+		.id = 1,
+		.cpus = &aoc_cap_cpu,
+		.num_cpus = 1,
+		.codecs = &snd_soc_dummy_dlc,
+		.num_codecs = 1,
+		.platforms = &aoc_platform,
+		.num_platforms = 1,
+		.capture_only = 1,
+		.nonatomic = true,
+	},
+	{
+		/*
+		 * The telephony endpoint.  Dynamic like playback, so it routes
+		 * through the same back end and brings the amplifiers up the
+		 * same way; nothing is written to it.
+		 */
+		.name = "aoc-voice",
+		.stream_name = "aoc-voice",
+		/*
+		 * PCM device 4, not wherever the link order happens to put it.
+		 * The vendor stack keys telephony on the entry point the PCM
+		 * device number *is* -- aoc_alsa_stream.entry_point_idx is
+		 * substream->pcm->device, and prepare_phonecall() does nothing
+		 * unless it is 4 -- and tegu-audio opens hw:C,4 on a phone
+		 * where call audio works.  Needs use_dai_pcm_id on the
+		 * component, which makes every link take its own .id.
+		 */
+		.id = 4,
+		.cpus = &aoc_voice_cpu,
+		.num_cpus = 1,
+		.codecs = &snd_soc_dummy_dlc,
+		.num_codecs = 1,
+		.platforms = &aoc_platform,
+		.num_platforms = 1,
+		.dynamic = 1,
+		.playback_only = 1,
+		.nonatomic = true,
+	},
+	{
+		.name = "aoc-tdm0",
+		.stream_name = "TDM_0_RX Playback",
+		.cpus = &aoc_be_cpu,
+		.num_cpus = 1,
+		/* .codecs comes from the device tree: the amplifiers */
+		.no_pcm = 1,
+		.playback_only = 1,
+		.dai_fmt = SND_SOC_DAIFMT_DSP_A | SND_SOC_DAIFMT_NB_NF |
+			   SND_SOC_DAIFMT_CBC_CFC,
+		.be_hw_params_fixup = aoc_tdm0_fixup,
+		.ops = &aoc_tdm0_ops,
+		/* the amplifiers are on SPI, so configuring them sleeps */
+		.nonatomic = true,
+	},
+};
+
+static int aoc_audio_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct platform_device *aoc_pdev;
+	struct aoc_audio *aud;
+	struct device_node *np;
+	unsigned int i;
+	int ret;
+
+	aud = devm_kzalloc(dev, sizeof(*aud), GFP_KERNEL);
+	if (!aud)
+		return -ENOMEM;
+
+	/* The AOC that owns the audio services; defer until it is up. */
+	np = of_parse_phandle(dev->of_node, "google,aoc", 0);
+	if (!np)
+		return dev_err_probe(dev, -EINVAL, "no aoc phandle\n");
+	aoc_pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!aoc_pdev)
+		return -EPROBE_DEFER;
+	aud->aoc_dev = &aoc_pdev->dev;
+	if (!aud->aoc_dev->driver) {
+		put_device(aud->aoc_dev);
+		return -EPROBE_DEFER;
+	}
+	mutex_init(&aud->cmd_lock);
+	mutex_init(&aud->spk_lock);
+	INIT_DELAYED_WORK(&aud->spk_unbind_work, aoc_spk_unbind_work);
+	init_completion(&aud->cmd_done);
+	aud->mic_hw_gain_cb = AOC_MIC_HW_GAIN_CB;
+	aud->mic_soft_gain_db = AOC_MIC_REC_SOFT_GAIN_DB;
+	aud->ctrl = aoc_service_find(aud->aoc_dev, AOC_OUTPUT_CTRL_SERVICE);
+	if (aud->ctrl)
+		aoc_service_set_handler(aud->ctrl, aoc_audio_ctrl_isr, aud);
+	else
+		dev_warn(dev, "no %s service; playback trigger will fail\n",
+			 AOC_OUTPUT_CTRL_SERVICE);
+
+	aud->ctrl_in = aoc_service_find(aud->aoc_dev, AOC_INPUT_CTRL_SERVICE);
+	if (aud->ctrl_in)
+		aoc_service_set_handler(aud->ctrl_in, aoc_audio_ctrl_isr, aud);
+	else
+		dev_warn(dev, "no %s service; capture will fail\n",
+			 AOC_INPUT_CTRL_SERVICE);
+
+	ret = devm_snd_soc_register_component(dev, &aoc_component, aoc_dais,
+					      ARRAY_SIZE(aoc_dais));
+	if (ret) {
+		dev_err_probe(dev, ret, "cannot register component\n");
+		goto err_put;
+	}
+
+	/* Resolve the CPU DAIs and platform to our own component (by DT node). */
+	aoc_fe_cpu.of_node = dev->of_node;
+	aoc_cap_cpu.of_node = dev->of_node;
+	aoc_be_cpu.of_node = dev->of_node;
+	aoc_platform.of_node = dev->of_node;
+
+	/* The amplifiers listening to the TDM (find the back-end by name). */
+	np = of_get_child_by_name(dev->of_node, "speakers");
+	if (!np) {
+		ret = dev_err_probe(dev, -EINVAL, "no speakers node\n");
+		goto err_put;
+	}
+	for (i = 0; i < ARRAY_SIZE(aoc_dai_links); i++)
+		if (!strcmp(aoc_dai_links[i].name, "aoc-tdm0"))
+			break;
+	ret = snd_soc_of_get_dai_link_codecs(dev, np, &aoc_dai_links[i]);
+	of_node_put(np);
+	if (ret) {
+		dev_err_probe(dev, ret, "cannot resolve the speaker codecs\n");
+		goto err_put;
+	}
+
+	aud->card.name = "aoc-audio";
+	aud->card.owner = THIS_MODULE;
+	aud->card.dev = dev;
+	aud->card.dai_link = aoc_dai_links;
+	aud->card.num_links = ARRAY_SIZE(aoc_dai_links);
+	aud->card.dapm_widgets = aoc_dapm_widgets;
+	aud->card.num_dapm_widgets = ARRAY_SIZE(aoc_dapm_widgets);
+	aud->card.dapm_routes = aoc_dapm_routes;
+	aud->card.num_dapm_routes = ARRAY_SIZE(aoc_dapm_routes);
+	aud->card.controls = aoc_mic_controls;
+	aud->card.num_controls = ARRAY_SIZE(aoc_mic_controls);
+
+	/* Registered first, so it runs after the card is gone. */
+	ret = devm_add_action(dev, aoc_spk_unbind_cancel, aud);
+	if (ret)
+		goto err_put;
+
+	ret = devm_snd_soc_register_card(dev, &aud->card);
+	if (ret) {
+		dev_err_probe(dev, ret, "cannot register card\n");
+		goto err_put;
+	}
+	return 0;
+
+err_put:
+	put_device(aud->aoc_dev);
+	return ret;
+}
+
+static void aoc_audio_remove(struct platform_device *pdev)
+{
+	struct snd_soc_card *card = platform_get_drvdata(pdev);
+	struct aoc_audio *aud = container_of(card, struct aoc_audio, card);
+
+	if (aud->ctrl)
+		aoc_service_set_handler(aud->ctrl, NULL, NULL);
+	if (aud->ctrl_in)
+		aoc_service_set_handler(aud->ctrl_in, NULL, NULL);
+	put_device(aud->aoc_dev);
+}
+
+static const struct of_device_id aoc_audio_of_match[] = {
+	{ .compatible = "google,zuma-aoc-sound" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, aoc_audio_of_match);
+
+static struct platform_driver aoc_audio_driver = {
+	.probe = aoc_audio_probe,
+	.remove = aoc_audio_remove,
+	.driver = {
+		.name = "aoc-audio",
+		.of_match_table = aoc_audio_of_match,
+		/* suspend open streams and power DAPM down across system sleep */
+		.pm = &snd_soc_pm_ops,
+	},
+};
+module_platform_driver(aoc_audio_driver);
+
+MODULE_DESCRIPTION("Google AOC ASoC platform and card");
+MODULE_AUTHOR("Trijal Saha <trijalsaha2012@gmail.com>");
+MODULE_LICENSE("GPL");

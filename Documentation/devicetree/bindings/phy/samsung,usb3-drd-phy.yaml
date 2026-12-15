@@ -26,6 +26,7 @@ properties:
   compatible:
     enum:
       - google,gs101-usb31drd-phy
+      - google,zuma-usb31drd-phy
       - samsung,exynos2200-usb32drd-phy
       - samsung,exynos5250-usbdrd-phy
       - samsung,exynos5420-usbdrd-phy
@@ -40,11 +41,11 @@ properties:
 
   clocks:
     minItems: 1
-    maxItems: 5
+    maxItems: 6
 
   clock-names:
     minItems: 1
-    maxItems: 5
+    maxItems: 6
     description: |
       Typically two clocks:
         - Main PHY clock (same as USB DRD controller i.e. DWC3 IP clock), used
@@ -76,14 +77,15 @@ properties:
 
   reg:
     minItems: 1
-    maxItems: 3
+    maxItems: 4
 
   reg-names:
     minItems: 1
     items:
       - const: phy
-      - const: pcs
-      - const: pma
+      - enum: [pcs, pma]
+      - enum: [pma, tca]
+      - const: link
 
   samsung,pmu-syscon:
     $ref: /schemas/types.yaml#/definitions/phandle
@@ -177,6 +179,53 @@ allOf:
         - vdd33-usb20-supply
         - vdda-usbdp-supply
         - vddh-usbdp-supply
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: google,zuma-usb31drd-phy
+    then:
+      properties:
+        clocks:
+          minItems: 2
+          items:
+            - description: Gate of PHY control interface AXI clock
+            - description: Gate of high-speed PHY reference clock
+            - description: Gate of SuperSpeed PHY reference clock
+            - description: Gate of SuperSpeed PHY SCL APB clock
+            - description: Gate of SuperSpeed PCS APB clock
+            - description: Gate of SuperSpeed PHY AXI clock
+
+        clock-names:
+          minItems: 2
+          items:
+            - const: phy
+            - const: ref
+            - const: ss_phy_ref
+            - const: scl_apb
+            - const: pcs_apb
+            - const: ss_phy_aclk
+
+        reg:
+          minItems: 2
+          maxItems: 4
+
+        reg-names:
+          minItems: 2
+          items:
+            - const: phy
+            - const: pma
+            - const: tca
+            - const: link
+          description:
+            The tca (Type-C aggregator) and link (USB31DRD link control)
+            regions are needed for SuperSpeed only.
+
+      required:
+        - reg-names
+        - phys
+        - phy-names
 
   - if:
       properties:

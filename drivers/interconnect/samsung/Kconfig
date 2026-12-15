@@ -13,3 +13,13 @@ config INTERCONNECT_EXYNOS
 	  Generic interconnect driver for Samsung Exynos SoCs (e.g. Exynos3250,
 	  Exynos4210, Exynos4412, Exynos542x, Exynos5433).
 	  Choose Y here only if you build for such Samsung SoC.
+
+config INTERCONNECT_ZUMA
+	tristate "Google Tensor G3 (zuma) memory interconnect driver"
+	depends on INTERCONNECT_SAMSUNG
+	depends on ARM_EXYNOS_BUS_DEVFREQ
+	help
+	  Interconnect provider for the memory (MIF) and CPU cluster
+	  interconnect (DSU) buses of the Google Tensor G3. It aggregates the
+	  CPU and GPU bandwidth votes and passes them to the buses' devfreq
+	  devices as minimum frequencies.

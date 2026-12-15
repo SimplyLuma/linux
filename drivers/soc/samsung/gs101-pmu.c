@@ -330,6 +330,17 @@ const struct exynos_pmu_data gs101_pmu_data = {
 };
 
 /*
+ * Zuma (Tensor G3) has the same EL3-protected PMU_ALIVE.  Secure register
+ * access covers UFS and USB PHY isolation, and PMU_INFORM0 enables the C2
+ * idle state (CPU power-down): measured on husky, the three CPU rails drop
+ * from ~410 to ~115 mW at an idle screen.
+ */
+const struct exynos_pmu_data zuma_pmu_data = {
+	.pmu_secure = true,
+	.pmu_allow_c2 = true,
+};
+
+/*
  * Tensor SoCs are configured so that PMU_ALIVE registers can only be written
  * from EL3, but are still read accessible. As Linux needs to write some of
  * these registers, the following functions are provided and exposed via

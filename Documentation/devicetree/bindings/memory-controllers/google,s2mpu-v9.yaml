@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/memory-controllers/google,s2mpu-v9.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor v9 Stage-2 Memory Protection Unit
+
+maintainers:
+  - Peter Griffin <peter.griffin@linaro.org>
+
+description: |
+  A physical-address DMA firewall. A dedicated modem PCIe port can use a
+  static policy shared by all of its hardware VIDs. Other uses of the unit
+  may leave policy provisioning to firmware.
+
+properties:
+  compatible:
+    const: google,s2mpu-v9
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  "#access-controller-cells":
+    const: 0
+
+  power-domains:
+    maxItems: 1
+
+  built-in-sync:
+    type: boolean
+    description: The unit implements an internal invalidation completion barrier.
+
+  memory-region:
+    items:
+      - description: Reserved modem boot and IPC buffer with device read/write access.
+      - description: Reserved modem MSI target and status page with device read and write access (the boot ROM reads the status page).
+
+  memory-region-names:
+    items:
+      - const: ipc
+      - const: msi
+
+dependentRequired:
+  memory-region: [memory-region-names, interrupts, built-in-sync]
+  memory-region-names: [memory-region]
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false

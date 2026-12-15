@@ -180,7 +180,8 @@ properties:
     maxItems: 4
     description:
       Devfreq-event device to monitor the current utilization of buses. Valid
-      and required only for the parent bus devices.
+      only for the parent bus devices. A parent bus without them runs at the
+      lowest frequency its interconnect consumers request.
 
   exynos,saturation-ratio:
     $ref: /schemas/types.yaml#/definitions/uint32
@@ -206,9 +207,18 @@ properties:
       Ratio of the data throughput in B/s to minimum data clock frequency in
       Hz.
 
+  samsung,s2idle-min-opp:
+    type: boolean
+    description:
+      Run the bus at its lowest available OPP while the system is in
+      suspend to idle, whatever its interconnect consumers request. Valid
+      only for parent bus devices without devfreq-events, on boards where
+      no consumer needs bus bandwidth while the system is suspended.
+
   vdd-supply:
     description:
-      Main bus power rail. Valid and required only for the parent bus devices.
+      Main bus power rail. Valid only for the parent bus devices; omitted when
+      firmware sets the bus voltage together with its clock.
 
 required:
   - compatible

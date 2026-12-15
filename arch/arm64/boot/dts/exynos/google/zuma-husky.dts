@@ -1,0 +1,1308 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Pixel 8 Pro (husky) device tree.
+ *
+ * Described and working: UFS, USB peripheral, buttons, ramoops, the s2mpg14/15
+ * PMICs, the HK3 panel through DECON/DSIM, FTM5 touch (AoC tap to wake),
+ * the Mali-G715 GPU, CPU DVFS and thermal, the MAX77759 fuel gauge, TCPC and
+ * charger, CS40L26 haptics, the AoC (sensors, audio, Bluetooth) and the
+ * BCM4398 Wi-Fi on PCIe. Not described yet: the Exynos 5300 modem, cameras,
+ * fingerprint, USB host/dual-role and USB PD fast charging.
+ *
+ * Board values come from kernel/devices/google/shusky and .../zuma,
+ * branch android-gs-shusky-6.1-android16:
+ *  - keys gpa4-0 / gpa4-1 / gpa6-2 (zuma-common.dtsi) -- same as zumapro;
+ *  - UFS VCC enable on gpp0-1 (zuma-ufs.dtsi);
+ *  - eUSB2 repeater @0x3e on hsi2c_11, with shusky's tuning
+ *    (zuma-shusky-usb.dtsi; zumapro boards use hsi2c_9);
+ *  - DECON0 at 0x19470000 (zuma-drm-dpu.dtsi).
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/spmi/spmi.h>
+#include <dt-bindings/usb/pd.h>
+#include "gs101-pinctrl.h"
+#include "zuma.dtsi"
+
+/*
+ * AoC-routed audio and the two CS35L41 speaker amplifiers, from Trijal
+ * Saha's description of the same parts on Tensor G4 boards.
+ */
+/ {
+	/*
+	 * AOC-routed audio.  The AOC does the DSP and drives the speaker amps;
+	 * this card streams PCM to it over the audio IPC rings.  Regless: it is
+	 * a software card, not a device.
+	 */
+	aoc_sound: aoc-sound {
+		compatible = "google,zuma-aoc-sound";
+		google,aoc = <&aoc>;
+
+		/* Both amplifiers listening to the AOC's TDM: left on slot 0,
+		 * right on slot 1.
+		 */
+		speakers {
+			sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>;
+		};
+	};
+
+	/* VP is the battery, which is always there and has nothing to model. */
+	cs35l41_vp: regulator-cs35l41-vp {
+		compatible = "regulator-fixed";
+		regulator-name = "cs35l41-vp";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+		regulator-always-on;
+	};
+
+	/* See &usbdrd31: the USB controller rails the AP does not switch. */
+	reg_usb_fixed: regulator-usb-fixed {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-fixed";
+		regulator-always-on;
+	};
+};
+
+/*
+ * Stereo speaker amplifiers: two CS35L41 on spi_19 (HSI0 USI1).  The AOC
+ * drives them over TDM; this bus is only their SPI control link.  The left
+ * amp uses the controller's native chip select; the right amp's is a GPIO
+ * (gpn1-0) driven in the manual chip-select mode the Samsung SPI needs.
+ */
+&spi_19 {
+	status = "okay";
+	num-cs = <2>;
+	cs-gpios = <0>, <&gpn1 0 GPIO_ACTIVE_LOW>;
+
+	/*
+	 * The left amp is on the controller's native chip select, the right
+	 * on a GPIO (gpn1-0) driven in the manual chip-select mode the Samsung
+	 * SPI needs.
+	 */
+	cs35l41_l: cs35l41@0 {
+		compatible = "cirrus,cs35l41";
+		reg = <0>;
+		#sound-dai-cells = <1>;
+		spi-max-frequency = <25000000>;
+
+		/*
+		 * The reset line, gpp6-3, is the SPI3 chip-select pad and comes
+		 * up in its peripheral function; mux it to GPIO output (the
+		 * spi3_cs config does exactly that) or the reset never drives and
+		 * the amp hangs in reset (OTP boot never completes).
+		 */
+		pinctrl-names = "default";
+		pinctrl-0 = <&spi3_cs>;
+
+		interrupt-parent = <&gpa5>;
+		interrupts = <5 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gpp6 3 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&s_bucka_reg>;
+		VP-supply = <&cs35l41_vp>;
+
+		cirrus,boost-peak-milliamp = <3500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <4>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		/*
+		 * GPIO2 is the interrupt line.  Push-pull rather than open
+		 * drain, and an output, matching the downstream node: open
+		 * drain only ever pulls the line low and needs a pull-up to
+		 * release it, which nothing provides here, so the pad sat low
+		 * and the level-triggered interrupt was asserted permanently
+		 * -- about 260 a second per amplifier, for no event at all.
+		 */
+		cirrus,gpio2-src-select = <4>;	/* push-pull INTB, active low */
+		cirrus,gpio2-output-enable;
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+			samsung,spi-chip-select-mode = <0>;
+		};
+	};
+
+	cs35l41_r: cs35l41@1 {
+		compatible = "cirrus,cs35l41";
+		reg = <1>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "R";
+		spi-max-frequency = <25000000>;
+
+		interrupt-parent = <&gpa7>;
+		interrupts = <2 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gph2 1 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&s_bucka_reg>;
+		VP-supply = <&cs35l41_vp>;
+
+		cirrus,boost-peak-milliamp = <3500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <4>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		/*
+		 * GPIO2 is the interrupt line.  Push-pull rather than open
+		 * drain, and an output, matching the downstream node: open
+		 * drain only ever pulls the line low and needs a pull-up to
+		 * release it, which nothing provides here, so the pad sat low
+		 * and the level-triggered interrupt was asserted permanently
+		 * -- about 260 a second per amplifier, for no event at all.
+		 */
+		cirrus,gpio2-src-select = <4>;	/* push-pull INTB, active low */
+		cirrus,gpio2-output-enable;
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+		};
+	};
+};
+
+/ {
+	model = "Google Pixel 8 Pro";
+	compatible = "google,zuma-husky", "google,zuma";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &serial_0;
+	};
+
+	chosen {
+		/*
+		 * The bootloader requires bootargs to exist. Its content is
+		 * unused: CONFIG_CMDLINE_FORCE replaces it.
+		 */
+		bootargs = "";
+
+		/* Filled at boot with an allowlist of the bootloader's board info
+		 * (stage/major/minor, sku), which the Wi-Fi driver uses to pick
+		 * region files; see luma_import_board_info(). */
+		config {
+		};
+
+		plat {
+		};
+	};
+
+	/*
+	 * Only the first 2 GiB bank is described here (inherited from
+	 * zumapro.dtsi). The other banks are imported from the bootloader's
+	 * FDT at boot (luma_import_memory()).
+	 */
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&key_voldown>, <&key_volup>, <&key_power>;
+		pinctrl-names = "default";
+
+		button-vol-down {
+			label = "KEY_VOLUMEDOWN";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpa4 1 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-vol-up {
+			label = "KEY_VOLUMEUP";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpa6 2 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-power {
+			label = "KEY_POWER";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpa4 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
+
+	ufs_0_fixed_vcc_reg: regulator-1 {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		gpio = <&gpp0 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		/* Nothing else holds it; without always-on the rootfs loses power. */
+		regulator-always-on;
+	};
+};
+
+&pinctrl_gpio_alive {
+	/* Modem CP2AP inputs, as husky's bootloader DT sets them up */
+	cp2ap_wakeup: cp2ap-wakeup-pins {
+		samsung,pins = "gpa6-5";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+	};
+
+	cp2ap_phone_active: cp2ap-phone-active-pins {
+		samsung,pins = "gpa7-0";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	cp2ap_cp_wrst: cp2ap-cp-wrst-pins {
+		samsung,pins = "gpa0-1";
+		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	key_power: key-power-pins {
+		samsung,pins = "gpa4-0";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	key_volup: key-volup-pins {
+		samsung,pins = "gpa6-2";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	key_voldown: key-voldown-pins {
+		samsung,pins = "gpa4-1";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	/* FG_INT_L, XEINT_21 (zuma-shusky-battery.dtsi if_pmic_fg_irq) */
+	if_pmic_fg_int: if-pmic-fg-int-pins {
+		samsung,pins = "gpa7-7";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+	};
+
+	/* USB_PD_INT_L (max777x9-tcpc.dtsi usb_pd_irq), as Pixel 9 */
+	typec_int: typec-int-pins {
+		samsung,pins = "gpa8-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	/* IF_PMIC_INT_L (zuma-shusky-battery.dtsi if_pmic_irq), as Pixel 9 */
+	if_pmic_int: if-pmic-int-pins {
+		samsung,pins = "gpa8-0";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	/* NFC_IRQ, XEINT_20 (zuma-board-nfc.dtsi) */
+	nfc_int: nfc-int-pins {
+		samsung,pins = "gpa7-6";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	/* Haptics IRQ, XEINT_11 (zuma-shusky-haptics.dtsi hapt_amp1_irq) */
+	hapt_amp1_irq: hapt-amp1-irq-pins {
+		samsung,pins = "gpa6-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_hsi1 {
+	/* Haptics reset (active low) and trigger, XHSI1_GPIO13 / GPIO10 */
+	hapt_amp1_rst: hapt-amp1-rst-pins {
+		samsung,pins = "gph2-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	/* NFC reset, active high (zuma-board-nfc.dtsi) */
+	nfc_rst: nfc-rst-pins {
+		samsung,pins = "gph1-6";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	hapt_amp_trig: hapt-amp-trig-pins {
+		samsung,pins = "gph2-0";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&ext_24_5m {
+	clock-frequency = <24576000>;
+};
+
+&ext_200m {
+	clock-frequency = <200000000>;
+};
+
+&ext_26m {
+	clock-frequency = <26000000>;
+};
+
+&ext_1m {
+	clock-frequency = <1000000>;
+};
+
+&serial_0 {
+	status = "okay";
+};
+
+&usi_uart {
+	samsung,clkreq-on;
+	status = "okay";
+};
+
+&ufs_0 {
+	/*
+	 * Only VCC is switched (gpp0-1). VCCQ and the host's rails are
+	 * always-on PMIC rails (downstream zuma-pmic.dtsi: L6M_HSI, L24S_HSI,
+	 * L2S_PLL_MIPI_UFS) that downstream does not hand to UFS either.
+	 */
+	vcc-supply = <&ufs_0_fixed_vcc_reg>;
+	vcc-max-microamp = <0>;
+	status = "okay";
+};
+
+&ufs_0_phy {
+	status = "okay";
+};
+
+/* USB: peripheral only (no USB-C controller yet), for the NCM gadget. */
+/*
+ * The controller's VDD10 and VDD33 rails are not switched by the AP: the
+ * downstream kernel leaves them out entirely. Until the rails are identified
+ * on the schematic, describe them as an always-on fixed supply, as gs101
+ * boards do.
+ */
+&usbdrd31 {
+	vdd10-supply = <&reg_usb_fixed>;
+	vdd33-supply = <&reg_usb_fixed>;
+	status = "okay";
+};
+
+&usbdrd31_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	maximum-speed = "high-speed";
+	status = "okay";
+
+	port {
+		husky_dwc3_role: endpoint {
+			remote-endpoint = <&husky_connector_role>;
+		};
+	};
+};
+
+&usbdrd31_phy {
+	status = "okay";
+};
+
+&usb_hsphy {
+	vdd-supply = <&m_ldo8_reg>;
+	vdda12-supply = <&m_ldo9_reg>;
+	status = "okay";
+};
+
+/*
+ * Haptics: Cirrus CS40L26A on hsi2c_0 @0x43, values from
+ * zuma-shusky-haptics.dtsi. The driver (drivers/input/misc/cs40l26, from
+ * Google's downstream) loads cs40l26.wmfw and the cs40l26*.bin wavetables
+ * from husky's vendor partition; they are not redistributable and are never
+ * shipped with the kernel. VA/VP have no regulator here: the bootloader leaves
+ * both on. The ASoC codec child (haptics from the AoC audio path) is not
+ * described yet.
+ */
+&usi0 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_0 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc@8 {
+		compatible = "st,st54l-i2c";
+		reg = <0x08>;
+		pinctrl-0 = <&nfc_int>, <&nfc_rst>;
+		pinctrl-names = "default";
+		interrupts-extended = <&gpa7 6 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&gph1 6 GPIO_ACTIVE_HIGH>;
+		/* Stock routes the ST54L RF reference through PMU CLKOUT1. */
+		clocks = <&pmu_system_controller 1>;
+	};
+
+	haptics@43 {
+		compatible = "cirrus,cs40l26a";
+		reg = <0x43>;
+		input-device-name = "cs40l26_input";
+		pinctrl-0 = <&hapt_amp1_irq>, <&hapt_amp1_rst>, <&hapt_amp_trig>;
+		pinctrl-names = "default";
+		interrupts-extended = <&gpa6 3 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gph2 3 GPIO_ACTIVE_LOW>;
+
+		cirrus,bst-dcm-en = <0>;
+		cirrus,pwle-zero-cross-en;
+		cirrus,vpbr-enable;
+		cirrus,vpbr-thld-uv = <3008000>;	/* 3.008 V */
+		cirrus,bst-expl-mode-disable;
+		cirrus,bst-ipk-microamp = <2500000>;	/* 2.5 A */
+		cirrus,bst-ctl-microvolt = <11000000>;	/* 11 V */
+		cirrus,f0-default = <0x244000>;		/* 145 Hz */
+		cirrus,redc-default = <0x68000>;	/* 13 Ohm */
+		cirrus,pm-active-timeout-ms = <5>;
+	};
+};
+
+&usi11 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_11 {
+	status = "okay";
+
+	eusb_repeater: eusb-repeater@3e {
+		compatible = "samsung,eusb-repeater";
+		reg = <0x3e>;
+		#phy-cells = <0>;
+		vdd33-supply = <&m_ldo19_reg>;
+		/* zuma-shusky-usb.dtsi repeater_tune1..8 */
+		samsung,tune-param = <0x50 0x0a>,
+				     <0x70 0x3c>,
+				     <0x71 0x2c>,
+				     <0x72 0x90>,
+				     <0x73 0x83>,
+				     <0x77 0x00>,
+				     <0x78 0x0b>,
+				     <0x79 0x40>;
+	};
+
+	/*
+	 * The MAX77759's fuel gauge (zuma-shusky-battery.dtsi max77759_fg),
+	 * read-only: with no monitored-battery the driver never reprograms
+	 * the gauge, so it keeps the model Android learned.
+	 */
+	fuel-gauge@36 {
+		compatible = "maxim,max77759-fg";
+		reg = <0x36>;
+		pinctrl-0 = <&if_pmic_fg_int>;
+		pinctrl-names = "default";
+		interrupts-extended = <&gpa7 7 IRQ_TYPE_LEVEL_LOW>;
+		/* maxim,rsense-default = <500> (10 uOhm units) */
+		shunt-resistor-micro-ohms = <5000>;
+		/* the charger cell's power supply takes the PMIC's node */
+		power-supplies = <&max77759>;
+	};
+
+	/* Source from the board boost, with sink preferred. */
+	husky_tcpc: usb-typec@25 {
+		compatible = "maxim,max77759-tcpci", "maxim,max33359";
+		reg = <0x25>;
+		maxim,external-vbus;
+		vbus-supply = <&husky_vbus>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupts-extended = <&gpa8 3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&typec_int>;
+		pinctrl-names = "default";
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "dual";
+			try-power-role = "sink";
+			self-powered;
+			source-pdos = <PDO_FIXED(5000, 900, PDO_FIXED_USB_COMM |
+						 PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP)>;
+			op-sink-microwatt = <2600000>;
+			slow-charger-loop;
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+				     PDO_FIXED(9000, 2200, 0)>;
+			typec-power-opmode = "default";
+
+			port {
+				husky_connector_role: endpoint {
+					remote-endpoint = <&husky_dwc3_role>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * The MAX77759 PMIC: its MFD creates the charger cell. The mainline
+	 * charger switches charging off at probe and back on only while the
+	 * TCPC reports a source; it programs the battery node below, which
+	 * repeats exactly what husky's bootloader leaves set (CHG_CNFG_02
+	 * 0x1d = 1.933 A, CHG_CNFG_04 0x23 = 4.35 V). Stock
+	 * Android steps 4.20-4.48 V by temperature (zuma-shusky-battery.dtsi);
+	 * neither the bootloader nor this does, so stay at the bootloader's
+	 * values.
+	 */
+	max77759: pmic@66 {
+		compatible = "maxim,max77759";
+		reg = <0x66>;
+		pinctrl-0 = <&if_pmic_int>;
+		pinctrl-names = "default";
+		interrupts-extended = <&gpa8 0 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		monitored-battery = <&battery>;
+
+		otg-boost-gpios = <&husky_max77759_gpio 0 GPIO_ACTIVE_HIGH>;
+		otg-input-ovp-gpios = <&husky_max77759_gpio 1 GPIO_ACTIVE_LOW>;
+		otg-load-switch-gpios = <&husky_tcpc 0 GPIO_ACTIVE_HIGH>;
+		otg-boost-mode-gpios = <&husky_s2mpg14_gpio 4 GPIO_ACTIVE_HIGH>;
+
+		husky_vbus: external-otg-regulator {
+			regulator-name = "husky-vbus";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <5000000>;
+		};
+
+		husky_max77759_gpio: gpio {
+			compatible = "maxim,max77759-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+};
+
+/ {
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4950000>;
+		constant-charge-current-max-microamp = <1933420>;
+		constant-charge-voltage-max-microvolt = <4350000>;
+	};
+};
+
+/* Ramoops geometry matching the zumapro boards' stock layout. */
+&{/reserved-memory/ramoops@fd3ff000} {
+	record-size = <0>;
+	console-size = <0x200000>;
+	pmsg-size = <0x200000>;
+};
+
+/* Everything not yet driven stays off. */
+
+/*
+ * AoC (Always-On Compute): audio, sensors and the Bluetooth HCI path.  Same
+ * blocks and carveout as zumapro; husky's own image from the vendor partition
+ * (firmware/aoc.bin, not redistributable) staged as google/zuma/aoc.bin.
+ * Board id/rev from downstream zuma-husky-audio.dtsi (aoc-board-cfg "HK3").
+ */
+&gsa {
+	status = "okay";
+};
+
+&aoc {
+	firmware-name = "google/zuma/aoc.bin";
+	google,board-id = <0x40202>;
+	google,board-rev = <0x10000>;
+
+	sensor-1v8-supply = <&s_ldo7_reg>;
+	sensor-3v3-supply = <&s_ldo5_reg>;
+
+	/*
+	 * husky's sensor registry: /vendor/etc/sensors/registry, copied
+	 * unmodified.  Each script filters itself by the CDT built from
+	 * /chosen/plat; common first, stage scripts, then the appends.
+	 */
+	google,usf-registry = "google/usf/husky/husky_common.reg",
+			      "google/usf/husky/husky_proto_1_0.reg",
+			      "google/usf/husky/husky_proto_1_1.reg",
+			      "google/usf/husky/husky_evt.reg",
+			      "google/usf/husky/husky_dvt.reg",
+			      "google/usf/husky/append/motion_state.reg",
+			      "google/usf/husky/append/power.reg";
+	status = "okay";
+};
+
+/*
+ * Speakers: the same two CS35L41 amplifiers on spi_19 (HSI0 USI1) as Pixel 9,
+ * fed by the AoC's TDM_0 (the aoc-sound node above, aoc-sound card). The
+ * right amp is wired identically; the left amp's interrupt and reset differ
+ * (downstream zuma-shusky-audio.dtsi: INTB gpa5-2, RESET gpp1-1, plain GPIO,
+ * so no pinmux). The HSI0 USI1 clock gate, mux, divider and sysreg offsets
+ * match downstream zuma.
+ */
+&usi24 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+&cs35l41_l {
+	/delete-property/ pinctrl-names;
+	/delete-property/ pinctrl-0;
+	interrupts = <2 IRQ_TYPE_LEVEL_LOW>;
+	reset-gpios = <&gpp1 1 GPIO_ACTIVE_HIGH>;
+	/* speaker protection: cirrus/cs35l41-dsp1-spk-prot-husky.{wmfw,bin} */
+	cirrus,subsystem-id = "husky";
+};
+
+&cs35l41_r {
+	/* ... and the right amp's tuning, cs35l41-dsp1-spk-prot-husky-r.bin */
+	cirrus,subsystem-id = "husky";
+};
+
+/ {
+	/*
+	 * The AoC sensor hub (com.google.usf service), bridged to IIO.  It
+	 * follows the panel because the proximity sensor under it needs the
+	 * display state.
+	 */
+	aoc_usf: aoc-usf {
+		compatible = "google,zuma-aoc-usf";
+		google,aoc = <&aoc>;
+		panel = <&panel0>;
+	};
+
+	/*
+	 * Touch Bus Negotiator in AoC-channel mode (tbn,mode = 2): the touch
+	 * SPI bus is handed between AP and AoC by messages on the AoC's
+	 * com.google.tbn_service. One consumer, the FTM5.
+	 */
+	tbn: tbn {
+		compatible = "touch_bus_negotiator";
+		google,aoc = <&aoc>;
+		tbn,mode = <2>;
+		tbn,max_devices = <1>;
+	};
+
+	/*
+	 * Gestures the AoC watches on the dark panel: the FTM5 touch gesture
+	 * sensor (tap to wake, KEY_WAKEUP) and long press. Armed only while
+	 * the panel is off.
+	 */
+	aoc-gesture-wake {
+		compatible = "google,zuma-aoc-gesture-wake";
+		google,aoc = <&aoc>;
+		panel = <&panel0>;
+	};
+};
+
+/*
+ * Modem: Exynos Modem 5300 on PCIe CH0 (HSI1), driven by s5xxx_modem (the
+ * Pixel 9 driver's s5300 variant). Wiring from husky's bootloader DT (cpif,
+ * s5910_bb, pcie@12100000 and the cp_* reserved memory):
+ *   AP2CP: cp_pwr_on gph1-2, nreset_n gph1-7, cp_wrst_n gph1-1, pda_active
+ *          gph1-0, wake_up gph0-2, dump_noti gph0-3, pm_wrst_n gpa0-2
+ *   CP2AP: wake_up gpa6-5, phone_active gpa7-0, cp_wrst_n gpa0-1
+ *   PERST gph0-0, CLKREQ gph0-1, doorbell 0x14e60000; carveouts as Pixel 9.
+ * Husky has no AP2CP partial-reset line, and no CP PMIC on the bit-banged
+ * SPMI bus (gpa3-0/1, free: serial_18 stays off): only the S5910 DCXO buffer.
+ * The bootloader leaves the buffer on and husky's bootloader DT has no
+ * turn-on sequence for it (its s5910,seq is the shutdown sequence), so no
+ * google,dcxo-on-seq: the buffer is left as the bootloader set it.
+ *
+ * Everything here stays disabled until the first CP boot is cleared: the RC
+ * probe already powers the CP (exynos_cp_power_warm_reset()) and the modem
+ * probe boots it. The carveouts are disabled too, so they cost no RAM yet.
+ */
+/ {
+	spmi-1 {
+		compatible = "google,bitbang-spmi-controller";
+		#address-cells = <2>;
+		#size-cells = <0>;
+		sclk-gpios = <&gpa3 0 GPIO_ACTIVE_HIGH>;
+		sdata-gpios = <&gpa3 1 GPIO_ACTIVE_HIGH>;
+		delay-us = <10>;
+		status = "disabled";
+
+		cp_s5910: clock-buffer@5 {
+			compatible = "google,s5910-spmi";
+			reg = <5 SPMI_USID>;
+		};
+	};
+
+	cp_power: cp-power {
+		compatible = "google,exynos-cp-power";
+		cp-pwr-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>;
+		cp-nreset-gpios = <&gph1 7 GPIO_ACTIVE_HIGH>;
+		cp-pm-wrst-gpios = <&gpa0 2 GPIO_ACTIVE_HIGH>;
+		cp-wrst-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>;
+		cp-pda-active-gpios = <&gph1 0 GPIO_ACTIVE_HIGH>;
+		cp-dump-noti-gpios = <&gph0 3 GPIO_ACTIVE_HIGH>;
+		cp2ap-cp-wrst-gpios = <&gpa0 1 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cp2ap_cp_wrst>;
+		google,cp-dcxo = <&cp_s5910>;
+		status = "disabled";
+	};
+
+	reserved-memory {
+		/* CP IPC + boot-image staging (bootloader DT cp_rmem) */
+		cp_rmem_reserved: cp-rmem@ea400000 {
+			reg = <0x0 0xea400000 0xc00000>;
+			no-map;
+		};
+
+		/* CP MSI status page (cp_msi_rmem) */
+		cp_msi_rmem_reserved: cp-msi-rmem@f6200000 {
+			reg = <0x0 0xf6200000 0x1000>;
+			no-map;
+		};
+
+		/* CP PKTPROC rings (cp_rmem_1); CP-side base 0x20000000 */
+		cp_pktproc_rmem_reserved: cp-pktproc-rmem@e8000000 {
+			reg = <0x0 0xe8000000 0x2000000>;
+			no-map;
+			status = "disabled";
+		};
+	};
+
+	modem {
+		compatible = "samsung,s5300-modem";
+		memory-region = <&cp_rmem_reserved>, <&cp_msi_rmem_reserved>,
+				<&cp_pktproc_rmem_reserved>;
+		memory-region-names = "ipc", "msi", "pktproc";
+		/*
+		 * The phone's own modem partition, mounted read-only at this
+		 * path in the root-only firmware directory; the driver parses
+		 * the TOC and stages the BOOT section.
+		 */
+		firmware-name = "google/s5300/modem/images/default/modem.bin";
+		google,pcie = <&pcie_0>;
+		samsung,doorbell-addr = <0x14e60000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cp2ap_wakeup &cp2ap_phone_active>;
+		cp2ap-wakeup-gpios = <&gpa6 5 GPIO_ACTIVE_HIGH>;
+		/* high while the CP runs; a fall after ONLINE is a CP crash */
+		cp2ap-active-gpios = <&gpa7 0 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+};
+
+&s2mpu_s0_hsi1 {
+	interrupts = <GIC_SPI 426 IRQ_TYPE_LEVEL_HIGH 0>;
+	built-in-sync;
+	memory-region = <&cp_rmem_reserved>, <&cp_msi_rmem_reserved>;
+	memory-region-names = "ipc", "msi";
+};
+
+&pcie_0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
+	reset-gpios = <&gph0 0 GPIO_ACTIVE_HIGH>;	/* PERST */
+	/* AP2CP_WAKEUP: runtime link request, owned by the RC */
+	google,cp-wakeup-gpios = <&gph0 2 GPIO_ACTIVE_HIGH>;
+	google,cp-power = <&cp_power>;
+	status = "disabled";
+};
+
+&pcie_0_phy {
+	status = "disabled";
+};
+
+/*
+ * Wi-Fi/BT: BCM4398 on PCIe CH1 (HSI2 GEN3A_1, Gen3 x1). Pins from
+ * downstream zuma-board-wlan.dtsi / zuma-pcie.dtsi: PERST gph3-0, CLKREQ
+ * gph3-1, WLAN_EN gph3-4, WL_DEV_WAKE gph3-5, WL_HOST_WAKE gpa5-1 (Pixel 9
+ * uses gpa5-3). Clocks come from zuma's own HSI2 table (zuma.dtsi).
+ */
+&pcie_1_phy {
+	status = "okay";
+};
+
+&pcie_1 {
+	pinctrl-0 = <&pcie1_clkreq &pcie1_perst>;
+	pinctrl-names = "default";
+	reset-gpios = <&gph3 0 GPIO_ACTIVE_HIGH>;	/* PERST */
+	wlan-reg-on-gpios = <&gph3 4 GPIO_ACTIVE_HIGH>;	/* WLAN_EN */
+	status = "okay";
+};
+
+/*
+ * Bluetooth half of the BCM4398. Its HCI UART lands on the AoC, not the AP:
+ * the vendor HAL talks to the AoC's btproxy (bt_vendor_overlay.conf:
+ * UserialTypePriority = 2-1, AocPowerPinCtrlCheckEnable on DVT and later), and
+ * the AoC exposes the same chre_bt_offload_* services as Pixel 9's, so the
+ * transport is hci_aoc (a module, loaded after the AoC). The AP owns only
+ * the power/wake pins, as downstream's nitrous node. The AP UART (APM_USI1,
+ * serial_18) stays off: the chip never answers HCI there.
+ */
+&usi18 {
+	samsung,clkreq-on; /* needed for UART mode */
+	status = "disabled";
+};
+
+&serial_18 {
+	status = "disabled";
+};
+
+/ {
+	bluetooth {
+		compatible = "google,zuma-aoc-bluetooth";
+		google,aoc = <&aoc>;
+		shutdown-gpios = <&gpn8 0 GPIO_ACTIVE_HIGH>;		/* BT_REG_ON */
+		device-wakeup-gpios = <&gpn9 0 GPIO_ACTIVE_HIGH>;	/* BT_DEV_WAKE */
+		/* bt-ble-dbo-le downstream: clocks BT_REG_ON into the chip */
+		reg-on-latch-gpios = <&gpp24 3 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+/*
+ * Platform node the bcmdhd driver finds by compatible (it is not the PCIe
+ * endpoint, which binds by PCI id under &pcie_1). WLAN_EN is driven by
+ * pci-exynos to bring the link up; bcmdhd re-requests it and tolerates the
+ * request failing. Same layout as zumapro-caimito-bcm4390.dtsi, with husky's
+ * host-wake line (gpa5-1) and PCI domain.
+ */
+/ {
+	wlan {
+		compatible = "android,bcmdhd_wlan";
+		wl_reg_on = <&gph3 4 GPIO_ACTIVE_HIGH>;		/* WLAN_EN */
+		wl_host_wake = <&gpa5 1 GPIO_ACTIVE_HIGH>;	/* WL_HOST_WAKE */
+		/* PCI domain of the endpoint (0000:01:00.0), not the HSI2
+		 * channel: dhd looks the endpoint up with pci_find_bus(ch-num, 1),
+		 * and pcie_1 is husky's only enabled controller, so domain 0. */
+		ch-num = <0>;
+		status = "okay";
+	};
+};
+
+/*
+ * ---------------------------------------------------------------------------
+ * Stage 2: PMICs, display pipeline, HK3 panel
+ * ---------------------------------------------------------------------------
+ *
+ * The s2mpg14 (main) and s2mpg15 (sub) PMICs sit behind ACPM, exactly as on
+ * zumapro (downstream zumapro-pmic.dtsi includes zuma/zuma-pmic.dtsi).  Only
+ * rails with a consumer here are described; everything else stays where the
+ * bootloader left it.  The panel wiring is verified against the bootloader
+ * DTB: reset gpa6-0, VCI = LDO14M, VDDI = BUCKA, VDDD = LDO22M, TE = gpp0-3.
+ */
+&acpm_ipc {
+	pmic-1 {
+		compatible = "samsung,s2mpg14-pmic";
+		interrupt-parent = <&vgpio2ap>;
+		interrupts = <0 IRQ_TYPE_LEVEL_HIGH>;
+		wakeup-source;
+
+		husky_s2mpg14_gpio: gpio {
+			compatible = "samsung,s2mpg14-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		regulators {
+			m_ldo14_reg: ldo14m {
+				/* no voltage constraint: keep the bootloader's level */
+				regulator-name = "L14M_DISP_VCI";
+			};
+
+			m_ldo22_reg: ldo22m {
+				regulator-name = "L22M_DISP_VDDD";
+			};
+
+			m_ldo4_reg: ldo4m {
+				regulator-name = "L4M_TS_AVDD";
+			};
+
+			m_ldo25_reg: ldo25m {
+				regulator-name = "L25M_TSP_DVDD";
+			};
+
+			/*
+			 * eUSB rails (downstream zuma-pmic.dtsi L8M_EUSB,
+			 * L9M_EUSB, L19M_EUSB). Downstream never switches
+			 * LDO8M/LDO9M (initial mode on, no consumer), so they
+			 * stay always-on here too: the eUSB2 PHY would otherwise
+			 * cut them on every power-off. No voltage constraints:
+			 * keep the bootloader's levels.
+			 */
+			m_ldo8_reg: ldo8m {
+				regulator-name = "L8M_EUSB";
+				regulator-always-on;
+			};
+
+			m_ldo9_reg: ldo9m {
+				regulator-name = "L9M_EUSB";
+				regulator-always-on;
+			};
+
+			m_ldo19_reg: ldo19m {
+				regulator-name = "L19M_EUSB";
+			};
+		};
+	};
+
+	pmic-2 {
+		compatible = "samsung,s2mpg15-pmic";
+		interrupt-parent = <&vgpio2ap>;
+		interrupts = <1 IRQ_TYPE_LEVEL_HIGH>;
+		wakeup-source;
+
+		s2mpg15_gpio: gpio {
+			compatible = "samsung,s2mpg15-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		regulators {
+			s_bucka_reg: bucka {
+				regulator-name = "S2MPG15_BUCKA";
+				regulator-min-microvolt = <1700000>;
+				regulator-max-microvolt = <2100000>;
+				regulator-always-on;
+			};
+
+			s_ldo1_reg: ldo1s {
+				/*
+				 * L1S_VDD_G3D_M, the GPU SRAM rail; ACPM owns the
+				 * calibrated G3D core and L2 voltages.  No voltage
+				 * constraint: keep the bootloader's level.
+				 */
+				regulator-name = "L1S_VDD_G3D_M";
+				regulator-always-on;
+			};
+
+			/*
+			 * The AoC's sensor rails (downstream zuma-common.dtsi:
+			 * sensor-1v8 = LDO7S, sensor-3v3 = LDO5S).  Enable-only:
+			 * the bootloader's levels are what the sensors expect.
+			 */
+			s_ldo5_reg: ldo5s {
+				regulator-name = "L5S_PROX";
+				regulator-always-on;
+			};
+
+			s_ldo7_reg: ldo7s {
+				regulator-name = "L7S_SENSORS";
+				regulator-always-on;
+			};
+
+			ldo9s {
+				regulator-name = "L9S_GNSS_CORE";
+				regulator-always-on;
+			};
+
+			ldo10s {
+				regulator-name = "L10S_GNSS_RF";
+				regulator-always-on;
+			};
+
+			ldo11s {
+				regulator-name = "L11S_GNSS_AUX";
+				regulator-always-on;
+			};
+
+			/*
+			 * Camera rails (downstream zuma-shusky-pmic.dtsi and
+			 * zuma-husky-camera.dtsi): L12S_CAMIO 1.85 V, the
+			 * modules' I/O supply, and L26S_LDAF 3.3 V, the front
+			 * sensor's analogue supply and the rear laser AF's.
+			 */
+			s_ldo12_reg: ldo12s {
+				regulator-name = "L12S_CAMIO";
+				regulator-min-microvolt = <1850000>;
+				regulator-max-microvolt = <1850000>;
+			};
+
+			s_ldo26_reg: ldo26s {
+				regulator-name = "L26S_LDAF";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+		};
+	};
+};
+
+/*
+ * Camera PMIC: a Dialog SLG51002 on HSI2C14, address 0x75 (downstream
+ * zuma-ripcurrent-camera-pmic.dtsi, voltages from zuma-husky-camera.dtsi).
+ * s2mpg15 GPIO0 is its chip select, GPIO1 and GPIO3 enable the buck-boost
+ * and buck that feed its LDOs. Its GPIO1..4 outputs are load-switch enables
+ * for the camera modules.
+ */
+&usi14 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_14 {
+	clock-frequency = <390000>;
+	status = "okay";
+
+	pmic@75 {
+		compatible = "dlg,slg51002";
+		reg = <0x75>;
+		dlg,cs-gpios = <&s2mpg15_gpio 0 GPIO_ACTIVE_HIGH>;
+		dlg,bb-gpios = <&s2mpg15_gpio 1 GPIO_ACTIVE_HIGH>;
+		dlg,buck-gpios = <&s2mpg15_gpio 3 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			slg51002_ldo1: ldo1 {
+				regulator-name = "CAM_LDO1";
+				regulator-min-microvolt = <2250000>;
+				regulator-max-microvolt = <2250000>;
+			};
+
+			slg51002_ldo2: ldo2 {
+				regulator-name = "CAM_LDO2";
+				regulator-min-microvolt = <2950000>;
+				regulator-max-microvolt = <2950000>;
+			};
+
+			slg51002_ldo3: ldo3 {
+				regulator-name = "CAM_LDO3";
+				regulator-min-microvolt = <2250000>;
+				regulator-max-microvolt = <2250000>;
+			};
+
+			slg51002_ldo4: ldo4 {
+				regulator-name = "CAM_LDO4";
+				regulator-min-microvolt = <2950000>;
+				regulator-max-microvolt = <2950000>;
+			};
+
+			slg51002_ldo5: ldo5 {
+				regulator-name = "CAM_LDO5";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			slg51002_ldo6: ldo6 {
+				regulator-name = "CAM_LDO6";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			slg51002_ldo7: ldo7 {
+				regulator-name = "CAM_LDO7";
+				regulator-min-microvolt = <1060000>;
+				regulator-max-microvolt = <1060000>;
+			};
+
+			slg51002_ldo8: ldo8 {
+				regulator-name = "CAM_LDO8";
+				regulator-min-microvolt = <970000>;
+				regulator-max-microvolt = <970000>;
+			};
+
+			slg51002_gpio1: gpio1 {
+				regulator-name = "CAM_GPIO1";
+			};
+
+			slg51002_gpio2: gpio2 {
+				regulator-name = "CAM_GPIO2";
+			};
+
+			slg51002_gpio3: gpio3 {
+				regulator-name = "CAM_GPIO3";
+			};
+
+			slg51002_gpio4: gpio4 {
+				regulator-name = "CAM_GPIO4";
+			};
+		};
+	};
+};
+
+/*
+ * panthor.  The bootloader leaves both G3D power domains on (zumapro.dtsi
+ * marks them always-on, as on Pixel 9).  Firmware: linux-firmware
+ * arm/mali/arch11.8/mali_csffw.bin, in the built-in initramfs.
+ */
+&gpu {
+	sram-supply = <&s_ldo1_reg>;
+	status = "okay";
+};
+
+&decon0 {
+	status = "okay";
+};
+
+&dpu_dma {
+	status = "okay";
+};
+
+&dpp0 {
+	status = "okay";
+};
+
+&dsim0 {
+	status = "okay";
+
+	panel0: panel@0 {
+		compatible = "google,hk3";
+		reg = <0>;
+		reset-gpios = <&gpa6 0 GPIO_ACTIVE_HIGH>;
+		vci-supply = <&m_ldo14_reg>;
+		vddi-supply = <&s_bucka_reg>;
+		vddd-supply = <&m_ldo22_reg>;
+
+		port {
+			panel0_in: endpoint {
+				remote-endpoint = <&dsim0_out>;
+			};
+		};
+	};
+
+	ports {
+		port@1 {
+			reg = <1>;
+			dsim0_out: endpoint {
+				remote-endpoint = <&panel0_in>;
+			};
+		};
+	};
+};
+
+/*
+ * Touch: ST FTM5 (D-chip 0x36 0x40) on SPI20, native chip select.  Verified
+ * against the bootloader DTB: spi@111d0000 with no pinctrl, IRQ gpn0-0,
+ * reset gpp21-2 (low = reset), DVDD = LDO25M, AVDD = LDO4M.
+ */
+&pinctrl_gpio_custom_alive {
+	ts_irq: ts-irq-pins {
+		samsung,pins = "gpn0-0";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&usi20 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+&spi_20 {
+	num-cs = <1>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "st,ftm5-spi";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_irq>;
+		interrupts-extended = <&gpn0 0 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gpp21 2 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&m_ldo25_reg>;
+		avdd-supply = <&m_ldo4_reg>;
+		touchscreen-size-x = <1344>;
+		touchscreen-size-y = <2992>;
+		/*
+		 * While this panel is powered down the bus belongs to the AoC
+		 * (Touch Bus Negotiator), which watches for tap to wake.
+		 */
+		panel = <&panel0>;
+		goog,tbn-enabled;
+		/* native chip select, held manually, 2 us before SCK starts */
+		spi-cs-setup-delay-ns = <2000>;
+	};
+};
+
+/* The lowest MIF and INT rates serve s2idle, AoC and Wi-Fi wakeups included. */
+&bus_int {
+	samsung,s2idle-min-opp;
+};
+
+&bus_mif {
+	samsung,s2idle-min-opp;
+};
+
+/*
+ * MIF below 1014 MHz saves no measurable power here (quiet idle memory
+ * rails 233 mW with a 1014 MHz floor, 237 mW with 421 MHz), halves the
+ * level changes and gives the first frame after a touch 2.5x the bandwidth.
+ */
+&mif_opp_421 {
+	status = "disabled";
+};
+
+&mif_opp_546 {
+	status = "disabled";
+};
+
+&mif_opp_676 {
+	status = "disabled";
+};
+
+&mif_opp_845 {
+	status = "disabled";
+};
+
+/*
+ * BCM47765 GNSS on HSI0 USI3/SPI21. The stock board fragment identifies
+ * S2MPG15 LDO9/LDO10/LDO11 as GNSS core/RF/AUX; they are kept on, as on
+ * stock, and nSTANDBY puts the receiver to sleep while it is closed.
+ */
+&usi21 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+&spi_21 {
+	num-cs = <1>;
+	status = "okay";
+
+	gnss@0 {
+		compatible = "brcm,bcm47765";
+		reg = <0>;
+		spi-max-frequency = <26000000>;
+		spi-cpol;
+		spi-cpha;
+		pinctrl-names = "default";
+		pinctrl-0 = <&gnss_host_req &gnss_mcu_req &gnss_mcu_resp &gnss_standby>;
+		interrupts-extended = <&gpa5 3 IRQ_TYPE_LEVEL_HIGH>;
+		host-req-gpios = <&gpa5 3 GPIO_ACTIVE_HIGH>;
+		mcu-req-gpios = <&gpp4 3 GPIO_ACTIVE_HIGH>;
+		mcu-resp-gpios = <&gph3 2 GPIO_ACTIVE_HIGH>;
+		nstandby-gpios = <&gph3 3 GPIO_ACTIVE_LOW>;
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+			samsung,spi-chip-select-mode = <0>;
+		};
+	};
+};
+
+&pinctrl_far_alive {
+	gnss_host_req: gnss-host-req-pins {
+		samsung,pins = "gpa5-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_peric0 {
+	gnss_mcu_req: gnss-mcu-req-pins {
+		samsung,pins = "gpp4-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_hsi2 {
+	gnss_mcu_resp: gnss-mcu-resp-pins {
+		samsung,pins = "gph3-2";
+		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
+	};
+
+	gnss_standby: gnss-standby-pins {
+		samsung,pins = "gph3-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+};

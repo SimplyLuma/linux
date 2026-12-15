@@ -159,6 +159,15 @@ struct exynos_drm_driver_info {
  */
 static struct exynos_drm_driver_info exynos_drm_drivers[] = {
 	{
+		DRV_PTR(dpp_driver, CONFIG_DRM_EXYNOS9_DECON),
+		DRM_COMPONENT_DRIVER
+	}, {
+		DRV_PTR(dpu_dma_driver, CONFIG_DRM_EXYNOS9_DECON),
+		DRM_COMPONENT_DRIVER
+	}, {
+		DRV_PTR(decon_driver, CONFIG_DRM_EXYNOS9_DECON),
+		DRM_COMPONENT_DRIVER
+	}, {
 		DRV_PTR(fimd_driver, CONFIG_DRM_EXYNOS_FIMD),
 		DRM_COMPONENT_DRIVER
 	}, {
@@ -166,6 +175,9 @@ static struct exynos_drm_driver_info exynos_drm_drivers[] = {
 		DRM_COMPONENT_DRIVER
 	}, {
 		DRV_PTR(decon_driver, CONFIG_DRM_EXYNOS7_DECON),
+		DRM_COMPONENT_DRIVER
+	}, {
+		DRV_PTR(zuma_dsim_driver, CONFIG_DRM_EXYNOS9_DECON),
 		DRM_COMPONENT_DRIVER
 	}, {
 		DRV_PTR(mixer_driver, CONFIG_DRM_EXYNOS_MIXER),
@@ -449,6 +461,15 @@ static int exynos_drm_init(void)
 
 	if (drm_firmware_drivers_only())
 		return -ENODEV;
+
+	/*
+	 * Before any DPU driver is registered. The "iommus" link on dpu_dma
+	 * makes the DPU SysMMU a supplier, so really_probe() enables
+	 * translation via pm_runtime_get_suppliers() before dpu_dma_probe() is
+	 * entered -- and doing that under the bootloader's still-running DECON
+	 * resets the SoC.
+	 */
+	dpu_dma_quiesce_boot_decon();
 
 	ret = exynos_drm_register_devices();
 	if (ret)

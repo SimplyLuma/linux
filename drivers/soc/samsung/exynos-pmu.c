@@ -124,6 +124,9 @@ static const struct of_device_id exynos_pmu_of_device_ids[] = {
 		.compatible = "google,gs101-pmu",
 		.data = &gs101_pmu_data,
 	}, {
+		.compatible = "google,zuma-pmu",
+		.data = &zuma_pmu_data,
+	}, {
 		.compatible = "samsung,exynos3250-pmu",
 		.data = exynos_pmu_data_arm_ptr(exynos3250_pmu_data),
 	}, {
@@ -226,6 +229,9 @@ EXPORT_SYMBOL_GPL(exynos_get_pmu_regmap_by_phandle);
  */
 #define CPU_INFORM_CLEAR	0
 #define CPU_INFORM_C2		1
+
+/* PMU_INFORM0 value telling EL3/TF-A that Linux may use the C2 idle state. */
+#define PMU_ALLOWED_C2		1
 
 /*
  * __gs101_cpu_pmu_ prefix functions are common code shared by CPU PM notifiers
@@ -478,19 +484,27 @@ static int exynos_pmu_probe(struct platform_device *pdev)
 	struct resource *res;
 	int ret;
 
-	pmu_base_addr = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(pmu_base_addr))
-		return PTR_ERR(pmu_base_addr);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -ENODEV;
+
+	/*
+	 * The PMU register block is a syscon that can contain child devices
+	 * with their own reg windows - e.g. the Tensor/Zumapro power domains,
+	 * whose control registers sit at PMU offsets.  Map it without an
+	 * exclusive request_mem_region(), like the generic syscon of_iomap()
+	 * path, so those sub-devices can claim their windows instead of the
+	 * PMU probe failing with -EBUSY.
+	 */
+	pmu_base_addr = devm_ioremap(dev, res->start, resource_size(res));
+	if (!pmu_base_addr)
+		return -ENOMEM;
 
 	pmu_context = devm_kzalloc(&pdev->dev,
 			sizeof(struct exynos_pmu_context),
 			GFP_KERNEL);
 	if (!pmu_context)
 		return -ENOMEM;
-
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res)
-		return -ENODEV;
 
 	pmu_context->pmu_data = of_device_get_match_data(dev);
 
@@ -532,6 +546,18 @@ static int exynos_pmu_probe(struct platform_device *pdev)
 		ret = setup_cpuhp_and_cpuidle(dev);
 		if (ret)
 			return ret;
+	}
+
+	if (pmu_context->pmu_data && pmu_context->pmu_data->pmu_allow_c2) {
+		/*
+		 * As the downstream cpupm init does on zuma: until PMU_INFORM0
+		 * says C2 is allowed, EL3 rejects every CPU_SUSPEND and the
+		 * cores idle in WFI only.
+		 */
+		ret = regmap_write(pmu_context->pmureg, GS101_INFORM0,
+				   PMU_ALLOWED_C2);
+		if (ret)
+			dev_warn(dev, "cannot allow C2 in PMU_INFORM0: %d\n", ret);
 	}
 
 	if (pmu_context->pmu_data && pmu_context->pmu_data->pmu_init)

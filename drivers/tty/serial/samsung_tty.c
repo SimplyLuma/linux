@@ -131,6 +131,7 @@ struct s3c24xx_uart_dma {
 struct s3c24xx_uart_port {
 	unsigned char			rx_enabled;
 	unsigned char			tx_enabled;
+	bool				has_usi_v2;
 	unsigned int			pm_level;
 	unsigned long			baudclk_rate;
 	unsigned int			min_dma_size;
@@ -152,6 +153,14 @@ struct s3c24xx_uart_port {
 	const struct s3c2410_uartcfg	*cfg;
 
 	struct s3c24xx_uart_dma		*dma;
+
+	/*
+	 * Board wires only RXD/TXD on this port, so hardware auto-flow control
+	 * must never be armed even when the tty layer asks for CRTSCTS: serdev
+	 * always sets it, and AFC would then gate TX on an nCTS that no device
+	 * drives.  See "samsung,no-auto-flow-control".
+	 */
+	bool				no_auto_flow_control;
 };
 
 static void s3c24xx_serial_tx_chars(struct s3c24xx_uart_port *ourport);
@@ -1566,7 +1575,9 @@ static void s3c24xx_serial_set_termios(struct uart_port *port,
 	port->status &= ~UPSTAT_AUTOCTS;
 
 	umcon = rd_regl(port, S3C2410_UMCON);
-	if (termios->c_cflag & CRTSCTS) {
+	if (ourport->no_auto_flow_control) {
+		umcon &= ~S3C2410_UMCOM_AFC;
+	} else if (termios->c_cflag & CRTSCTS) {
 		umcon |= S3C2410_UMCOM_AFC;
 		/* Disable RTS when RX FIFO contains 63 bytes */
 		umcon &= ~S3C2412_UMCON_AFC_8;
@@ -1739,6 +1750,30 @@ static void s3c24xx_serial_init_port_default(int index)
 	port->line = index;
 }
 
+/* Embedded USIv2 wrapper registers following the UART register bank. */
+#define USI_V2_CON			0xc4
+#define USI_V2_OPTION			0xc8
+#define USI_V2_CON_RESET		BIT(0)
+#define USI_V2_OPTION_CLKREQ_ON		BIT(1)
+
+static void s3c24xx_serial_enable_usi_v2(struct uart_port *port)
+{
+	struct s3c24xx_uart_port *ourport = to_ourport(port);
+	u32 val;
+
+	if (!ourport->has_usi_v2)
+		return;
+
+	/* USI reset is asserted again when the SoC exits deep sleep. */
+	val = rd_regl(port, USI_V2_CON);
+	val &= ~USI_V2_CON_RESET;
+	wr_regl(port, USI_V2_CON, val);
+	udelay(1);
+
+	/* UART RX needs the USI clock-request signal kept asserted. */
+	wr_regl(port, USI_V2_OPTION, USI_V2_OPTION_CLKREQ_ON);
+}
+
 /* s3c24xx_serial_resetport
  *
  * reset the fifos and other the settings.
@@ -1832,6 +1867,11 @@ static int s3c24xx_serial_init_port(struct s3c24xx_uart_port *ourport,
 		dev_err(port->dev, "failed to find memory resource for uart\n");
 		return -EINVAL;
 	}
+	if (ourport->has_usi_v2 &&
+	    resource_size(res) < USI_V2_OPTION + sizeof(u32)) {
+		dev_err(port->dev, "register window does not contain USIv2 wrapper\n");
+		return -EINVAL;
+	}
 
 	dev_dbg(port->dev, "resource %pR)\n", res);
 
@@ -1880,6 +1920,8 @@ static int s3c24xx_serial_init_port(struct s3c24xx_uart_port *ourport,
 		clk_put(ourport->clk);
 		goto err;
 	}
+
+	s3c24xx_serial_enable_usi_v2(port);
 
 	ret = s3c24xx_serial_enable_baudclk(ourport);
 	if (ret)
@@ -1979,8 +2021,13 @@ static int s3c24xx_serial_probe(struct platform_device *pdev)
 	}
 
 	ourport->port.iotype = ourport->info->iotype;
+	ourport->has_usi_v2 = np &&
+		of_property_read_bool(np, "samsung,usi-serial-v2");
 
 	if (np) {
+		ourport->no_auto_flow_control =
+			of_property_read_bool(np, "samsung,no-auto-flow-control");
+
 		fifosize_prop = of_property_read_u32(np, "samsung,uart-fifosize",
 				&ourport->port.fifosize);
 
@@ -2079,6 +2126,7 @@ static int s3c24xx_serial_resume(struct device *dev)
 		clk_prepare_enable(ourport->clk);
 		if (!IS_ERR(ourport->baudclk))
 			clk_prepare_enable(ourport->baudclk);
+		s3c24xx_serial_enable_usi_v2(port);
 		s3c24xx_serial_resetport(port, s3c24xx_port_to_cfg(port));
 		if (!IS_ERR(ourport->baudclk))
 			clk_disable_unprepare(ourport->baudclk);
@@ -2108,6 +2156,7 @@ static int s3c24xx_serial_resume_noirq(struct device *dev)
 			clk_prepare_enable(ourport->clk);
 			if (!IS_ERR(ourport->baudclk))
 				clk_prepare_enable(ourport->baudclk);
+			s3c24xx_serial_enable_usi_v2(port);
 			wr_regl(port, S3C64XX_UINTM, uintm);
 			if (!IS_ERR(ourport->baudclk))
 				clk_disable_unprepare(ourport->baudclk);

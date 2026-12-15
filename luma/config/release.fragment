@@ -42,3 +42,15 @@ CONFIG_ATH10K_SNOC=m
 CONFIG_SND_SOC_RT5514=m
 CONFIG_SND_SOC_RT5514_SPI=m
 CONFIG_SND_SOC_SM8250=m
+
+# zuma =y; sm8550 =m (luma.fragment =m). The zuma boot image's ramdisk loads
+# no modules and mounts the composefs root, an EROFS image, itself.
+CONFIG_EROFS_FS=y
+
+# zuma =y; sm8550 =m. The same ramdisk mounts the phone's persist and efs
+# partitions (F2FS, read-only) to hand the modem its calibration files.
+CONFIG_F2FS_FS=y
+
+# zuma =y; sm8550 =m. The zuma boot ramdisk brings up the phone's only USB
+# port, which needs this PHY, before the root filesystem; it loads no modules.
+CONFIG_PHY_EXYNOS5_USBDRD=y

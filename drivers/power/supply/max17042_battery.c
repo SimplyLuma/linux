@@ -40,6 +40,9 @@
 #define CFG_ALRT_BIT_ENBL	(1 << 2)
 #define CFG2_DSOCI_BIT_ENBL	(1 << 7)
 
+/* ALRT update period of the MAX77759 gauge, with margin */
+#define MAX77759_ALRT_UPDATE_MS	400
+
 #define VFSOC0_LOCK		0x0000
 #define VFSOC0_UNLOCK		0x0080
 #define MODEL_UNLOCK1	0X0059
@@ -79,6 +82,7 @@ struct max17042_chip {
 	int    vmax;	/* in millivolts */
 	int    temp_min;	/* in tenths of degree Celsius */
 	int    temp_max;	/* in tenths of degree Celsius */
+	int    fallback_status;	/* last unsupplied status, 0 = none */
 };
 
 static enum power_supply_property max17042_battery_props[] = {
@@ -130,17 +134,57 @@ static int max17042_get_temperature(struct max17042_chip *chip, int *temp)
 
 static int max17042_get_status(struct max17042_chip *chip, int *status)
 {
+	union power_supply_propval supplier_status;
 	int ret, charge_full, charge_now;
 	int current_now;
 	u32 data;
 
 	ret = power_supply_am_i_supplied(chip->battery);
+	if (ret < 0 && chip->enable_current_sense) {
+		/*
+		 * No charger is registered as our supplier, but the gauge
+		 * measures battery current. Report Charging or Discharging
+		 * from Current with hysteresis: the status changes only
+		 * when the current passes +/-50 mA and is
+		 * otherwise held. AvgCurrent would lag a plug or unplug by
+		 * 15-20 s, the current itself turns within a sample. UPower
+		 * reads every Charging/Full <-> Discharging flip as a charger
+		 * plug or unplug, and GNOME lights the screen for each one, so
+		 * the status must not follow small drifts around zero.
+		 */
+		int band = chip->r_sns / 625 * 20;	/* 50 mA in Current LSBs */
+
+		ret = regmap_read(chip->regmap, MAX17042_Current, &data);
+		if (ret < 0)
+			return ret;
+		current_now = sign_extend32(data, 15);
+		if (current_now > band)
+			chip->fallback_status = POWER_SUPPLY_STATUS_CHARGING;
+		else if (current_now < -band || !chip->fallback_status)
+			chip->fallback_status = POWER_SUPPLY_STATUS_DISCHARGING;
+		*status = chip->fallback_status;
+		return 0;
+	}
 	if (ret < 0) {
 		*status = POWER_SUPPLY_STATUS_UNKNOWN;
 		return 0;
 	}
 	if (ret == 0) {
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
+	}
+
+	/*
+	 * A charger that has finished charging says so. The gauge's RepCap
+	 * can stay further below FullCAP than the threshold below after the
+	 * charge is done, and the current is then about zero, so it would
+	 * report Charging or Discharging with the battery full.
+	 */
+	ret = power_supply_get_property_from_supplier(chip->battery,
+						      POWER_SUPPLY_PROP_STATUS,
+						      &supplier_status);
+	if (!ret && supplier_status.intval == POWER_SUPPLY_STATUS_FULL) {
+		*status = POWER_SUPPLY_STATUS_FULL;
 		return 0;
 	}
 
@@ -283,6 +327,9 @@ static int max17042_get_property(struct power_supply *psy,
 		if (ret < 0)
 			return ret;
 
+		/* The MAX77759 M5 gauge counts in 1% steps of one cycle. */
+		if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX77759)
+			data = DIV_ROUND_CLOSEST(data, 100);
 		val->intval = data;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
@@ -291,14 +338,21 @@ static int max17042_get_property(struct power_supply *psy,
 			return ret;
 
 		val->intval = data >> 8;
-		val->intval *= 20000; /* Units of LSB = 20mV */
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			val->intval *= 17187; /* Corrects ~5.1V back to ~4.4V */
+		else
+			val->intval *= 20000; /* Units of LSB = 20mV */
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MIN:
 		ret = regmap_read(map, MAX17042_MinMaxVolt, &data);
 		if (ret < 0)
 			return ret;
 
-		val->intval = (data & 0xff) * 20000; /* Units of 20mV */
+		val->intval = (data & 0xff);
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			val->intval *= 17187;
+		else
+			val->intval *= 20000; /* Units of 20mV */
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
 		if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX17042)
@@ -309,28 +363,51 @@ static int max17042_get_property(struct power_supply *psy,
 			return ret;
 
 		val->intval = data >> 7;
-		val->intval *= 10000; /* Units of LSB = 10mV */
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			val->intval *= 12500; /* Align Zuma V_Empty LSB (12.5mV) */
+		else
+			val->intval *= 10000; /* Units of LSB = 10mV */
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		ret = regmap_read(map, MAX17042_VCELL, &data);
 		if (ret < 0)
 			return ret;
 
-		val->intval = data * MAX17042_VOLTAGE_LSB;
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			val->intval = data * 1250;
+		else
+			val->intval = data * 625 / 8;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_AVG:
 		ret = regmap_read(map, MAX17042_AvgVCELL, &data);
 		if (ret < 0)
 			return ret;
 
-		val->intval = data * MAX17042_VOLTAGE_LSB;
+		/*
+		 * Pixel 9 (Zuma Pro) uses 1.25mV per LSB.
+		 * Standard MAX17042 uses 78.125uV (625 / 8).
+		 */
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			val->intval = data * 1250;
+		else
+			val->intval = data * 625 / 8;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
-		ret = regmap_read(map, MAX17042_OCVInternal, &data);
+		/* Use appropriate register based on psp */
+		if (psp == POWER_SUPPLY_PROP_VOLTAGE_NOW)
+			ret = regmap_read(map, MAX17042_VCELL, &data);
+		else if (psp == POWER_SUPPLY_PROP_VOLTAGE_AVG)
+			ret = regmap_read(map, MAX17042_AvgVCELL, &data);
+		else
+			ret = regmap_read(map, MAX17042_OCVInternal, &data);
+
 		if (ret < 0)
 			return ret;
 
-		val->intval = data * MAX17042_VOLTAGE_LSB;
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			val->intval = data * 1250;
+		else
+			val->intval = data * 625 / 8;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		if (chip->enable_current_sense)
@@ -340,14 +417,24 @@ static int max17042_get_property(struct power_supply *psy,
 		if (ret < 0)
 			return ret;
 
-		val->intval = data >> 8;
+		/* Pixel 9 (Zuma Pro) uses a 0.5% LSB, requiring a 9-bit shift */
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			val->intval = data >> 9;
+		else
+			val->intval = data >> 8; /* Standard for Pixel 6 and others */
+
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		ret = regmap_read(map, MAX17042_DesignCap, &data);
 		if (ret < 0)
 			return ret;
 
-		data64 = data * MAX17042_CAPACITY_LSB;
+		data64 = data;
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			data64 *= 50000000ll; // 10x higher for Zuma scaling
+		else
+			data64 *= 5000000ll;
+
 		data64 *= chip->task_period;
 		do_div(data64, MAX17042_DEFAULT_TASK_PERIOD);
 		do_div(data64, chip->r_sns);
@@ -358,7 +445,12 @@ static int max17042_get_property(struct power_supply *psy,
 		if (ret < 0)
 			return ret;
 
-		data64 = data * MAX17042_CAPACITY_LSB;
+		data64 = data;
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			data64 *= 50000000ll; // 10x higher for Zuma scaling
+		else
+			data64 *= 5000000ll;
+
 		data64 *= chip->task_period;
 		do_div(data64, MAX17042_DEFAULT_TASK_PERIOD);
 		do_div(data64, chip->r_sns);
@@ -369,7 +461,12 @@ static int max17042_get_property(struct power_supply *psy,
 		if (ret < 0)
 			return ret;
 
-		data64 = data * MAX17042_CAPACITY_LSB;
+		data64 = data;
+		if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge"))
+			data64 *= 50000000ll; // 10x higher for Zuma scaling
+		else
+			data64 *= 5000000ll;
+
 		data64 *= chip->task_period;
 		do_div(data64, MAX17042_DEFAULT_TASK_PERIOD);
 		do_div(data64, chip->r_sns);
@@ -424,7 +521,16 @@ static int max17042_get_property(struct power_supply *psy,
 			if (ret < 0)
 				return ret;
 
-			data64 = sign_extend64(data, 15) * MAX17042_CURRENT_LSB;
+			data64 = sign_extend64(data, 15);
+			/* Apply the correct multiplier BEFORE the division */
+			if (of_device_is_compatible(chip->dev->of_node, "google,zuma-fuel-gauge")) {
+				/* Pixel 9 (Zuma) needs 10x smaller multiplier than older chips */
+				data64 *= 156250ll;
+			} else {
+				/* Standard multiplier for Pixel 6 / MAX17042 */
+				data64 *= 1562500ll;
+			}
+
 			val->intval = div_s64(data64, chip->r_sns);
 		} else {
 			return -EINVAL;
@@ -940,9 +1046,20 @@ static void max17042_set_critical_soc_threshold(struct max17042_chip *chip)
 		     0xff00 + MAX17042_CRITICAL_SOC : 0xff00);
 }
 
+/*
+ * The MAX17055 and the MAX77759's gauge can raise an alert on every whole
+ * percent of SOC (Config2.dSOCen). Use it while awake, and leave only the
+ * critical-SOC threshold armed while suspended.
+ */
+static bool max17042_has_dsoci(struct max17042_chip *chip)
+{
+	return chip->chip_type == MAXIM_DEVICE_TYPE_MAX17055 ||
+	       chip->chip_type == MAXIM_DEVICE_TYPE_MAX77759;
+}
+
 static void max17042_enable_soc_alerts(struct max17042_chip *chip)
 {
-	if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX17055) {
+	if (max17042_has_dsoci(chip)) {
 		regmap_update_bits(chip->regmap, MAX17055_Config2,
 				   CFG2_DSOCI_BIT_ENBL,
 				   CFG2_DSOCI_BIT_ENBL);
@@ -955,7 +1072,7 @@ static void max17042_enable_soc_alerts(struct max17042_chip *chip)
 
 static void max17042_suspend_soc_alerts(struct max17042_chip *chip)
 {
-	if (chip->chip_type != MAXIM_DEVICE_TYPE_MAX17055)
+	if (!max17042_has_dsoci(chip))
 		return;
 
 	regmap_update_bits(chip->regmap, MAX17055_Config2,
@@ -984,6 +1101,17 @@ static irqreturn_t max17042_thread_handler(int id, void *dev)
 			  0xFFFF & ~(STATUS_POR_BIT | STATUS_BST_BIT));
 
 	power_supply_changed(chip->battery);
+
+	/*
+	 * The MAX77759's gauge only updates its ALRT output once per task
+	 * period (about 351 ms), so the level interrupt stays asserted for up
+	 * to that long after Status was cleared and would re-enter this
+	 * handler some 140 times. Keep the line masked until the gauge has
+	 * seen the cleared Status.
+	 */
+	if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX77759)
+		msleep(MAX77759_ALRT_UPDATE_MS);
+
 	return IRQ_HANDLED;
 }
 
@@ -1102,7 +1230,12 @@ static const struct regmap_config max77759_fg_regmap_cfg = {
 	.max_register = 0xff,
 	.wr_table = &max77759_fg_write_table,
 	.rd_table = &max77759_fg_rd_table,
-	.val_format_endian = REGMAP_ENDIAN_NATIVE,
+	/*
+	 * The MAX77759 gauge sends 16-bit words LSB first like
+	 * every other MAX17xxx/M5 gauge. Big-endian decoding reads DevName as
+	 * 0x0062 instead of 0x6200 and gives SOC 193%, VCell 3.06V.
+	 */
+	.val_format_endian = REGMAP_ENDIAN_LITTLE,
 	.cache_type = REGCACHE_NONE,
 };
 

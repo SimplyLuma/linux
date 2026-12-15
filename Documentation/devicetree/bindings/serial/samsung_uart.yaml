@@ -30,6 +30,7 @@ properties:
           - samsung,exynos8895-uart
       - items:
           - enum:
+              - google,zuma-uart
               - samsung,exynos2200-uart
           - const: google,gs101-uart
       - items:
@@ -92,6 +93,15 @@ properties:
     description: The fifo size supported by the UART channel.
     $ref: /schemas/types.yaml#/definitions/uint32
     enum: [16, 64, 256]
+
+  samsung,no-auto-flow-control:
+    description:
+      Never arm the controller's hardware auto-flow control on this port, even
+      when the tty layer requests CRTSCTS. Set it when only RXD and TXD are
+      wired, so that a client which unconditionally asks for flow control (the
+      serdev bus does) cannot gate transmission on an nCTS input that no device
+      drives.
+    type: boolean
 
 required:
   - compatible

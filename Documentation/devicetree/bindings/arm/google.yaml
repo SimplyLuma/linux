@@ -40,6 +40,11 @@ properties:
               - google,gs101-oriole
               - google,gs101-raven
           - const: google,gs101
+      - description: Google Pixel 8 Pro (husky)
+        items:
+          - enum:
+              - google,zuma-husky
+          - const: google,zuma
 
   # Bootloader requires empty ect node to be present
   ect:

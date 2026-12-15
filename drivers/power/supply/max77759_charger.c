@@ -7,8 +7,10 @@
 
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/devm-helpers.h>
+#include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/linear_range.h>
@@ -18,6 +20,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
 #include <linux/string_choices.h>
@@ -84,6 +87,16 @@ struct max77759_charger {
 	int irqs[NUM_IRQS];
 	struct mutex lock; /* protects the state below */
 	enum max77759_chgr_mode mode;
+	struct gpio_desc *ext_mode;
+	struct gpio_desc *ext_ls;
+	struct gpio_desc *ext_boost;
+	struct gpio_desc *ext_ovp;
+	unsigned int ext_vbyp;
+	unsigned int ext_vpgm;
+	unsigned int ext_insel;
+	int ext_ovp_saved;
+	bool ext_active;
+	bool ext_stopping;
 };
 
 static inline int unlock_prot_regs(struct max77759_charger *chg, bool unlock)
@@ -102,8 +115,12 @@ static int charger_input_valid(struct max77759_charger *chg)
 	if (ret)
 		return ret;
 
-	return (val & MAX77759_CHGR_REG_CHG_INT_CHG) &&
-		(val & MAX77759_CHGR_REG_CHG_INT_CHGIN);
+	/*
+	 * Only CHGIN_OK says whether the input is valid. CHG_OK also drops
+	 * while the charger is done or has suspended charging with the cable
+	 * still plugged in.
+	 */
+	return !!(val & MAX77759_CHGR_REG_CHG_INT_CHGIN);
 }
 
 static int get_online(struct max77759_charger *chg)
@@ -306,7 +323,8 @@ static int get_float_voltage(struct max77759_charger *chg)
 					   ARRAY_SIZE(chg_cv_prm_ranges),
 					   regval, &val);
 
-	return ret ? ret : val;
+	/* chg_cv_prm_ranges is in mV, the property in uV */
+	return ret ? ret : val * 1000;
 }
 
 static int set_float_voltage_limit(struct max77759_charger *chg, u32 fv_mv)
@@ -424,6 +442,9 @@ static int charger_set_mode(struct max77759_charger *chg,
 
 	guard(mutex)(&chg->lock);
 
+	if (chg->ext_active || chg->ext_stopping)
+		return -EBUSY;
+
 	if (chg->mode == mode)
 		return 0;
 
@@ -481,6 +502,271 @@ static const struct regulator_desc chgin_otg_reg_desc = {
 	.fixed_uV = 5000000,
 	.n_voltages = 1,
 };
+
+#define MAX77759_EXT_OTG_5V	0
+#define MAX77759_EXT_OTG_V_PGM	BIT(3)
+#define MAX77759_EXT_OTG_INSEL	(MAX77759_CHGR_REG_CHG_CNFG_12_CHGINSEL | \
+				 MAX77759_CHGR_REG_CHG_CNFG_12_WCINSEL)
+
+static int ext_otg_gpio(struct max77759_charger *chg, struct gpio_desc *gpio,
+			const char *name, int value)
+{
+	int ret;
+
+	ret = gpiod_direction_output(gpio, value);
+	if (!ret) {
+		ret = gpiod_get_value_cansleep(gpio);
+		if (ret >= 0)
+			ret = ret == value ? 0 : -EIO;
+	}
+	dev_dbg(chg->dev, "external OTG %s=%d: %d\n", name, value, ret);
+	return ret;
+}
+
+static int ext_otg_reg(struct max77759_charger *chg, unsigned int reg,
+		       unsigned int mask, unsigned int value)
+{
+	unsigned int readback;
+	int ret;
+
+	ret = regmap_write_bits(chg->regmap, reg, mask, value);
+	if (!ret) {
+		ret = regmap_read_bypassed(chg->regmap, reg, &readback);
+		if (!ret && (readback & mask) != value)
+			ret = -EIO;
+	}
+	dev_dbg(chg->dev, "external OTG reg %02x mask %02x value %02x: %d\n",
+		reg, mask, value, ret);
+	return ret;
+}
+
+static int ext_otg_program_bypass(struct max77759_charger *chg, bool enable)
+{
+	int input_ret, voltage_ret, pgm_ret, ret, lock_ret;
+
+	ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_06,
+			  MAX77759_CHGR_REG_CHG_CNFG_06_CHGPROT,
+			  MAX77759_CHGR_REG_CHG_CNFG_06_CHGPROT);
+	if (ret)
+		goto relock;
+
+	if (enable) {
+		ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_12,
+				  MAX77759_EXT_OTG_INSEL, 0);
+		if (!ret)
+			ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_11,
+					  0xff, MAX77759_EXT_OTG_5V);
+		if (!ret)
+			ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_18,
+					  MAX77759_EXT_OTG_V_PGM,
+					  MAX77759_EXT_OTG_V_PGM);
+	} else {
+		pgm_ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_18,
+				      MAX77759_EXT_OTG_V_PGM, chg->ext_vpgm);
+		voltage_ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_11,
+					  0xff, chg->ext_vbyp);
+		input_ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_12,
+					MAX77759_EXT_OTG_INSEL, chg->ext_insel);
+		ret = pgm_ret ?: voltage_ret ?: input_ret;
+	}
+
+relock:
+	lock_ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_06,
+			       MAX77759_CHGR_REG_CHG_CNFG_06_CHGPROT, 0);
+	return ret ?: lock_ret;
+}
+
+static int ext_otg_off(struct max77759_charger *chg)
+{
+	int mode_ret, ls_ret, boost_ret, bypass_ret, ret;
+
+	lockdep_assert_held(&chg->lock);
+	if (!chg->ext_active)
+		return 0;
+
+	mode_ret = ext_otg_gpio(chg, chg->ext_mode, "mode", 0);
+	ls_ret = ext_otg_gpio(chg, chg->ext_ls, "LS1", 0);
+	boost_ret = ext_otg_gpio(chg, chg->ext_boost, "boost", 0);
+	msleep(100);
+	bypass_ret = ext_otg_program_bypass(chg, false);
+
+	ret = mode_ret ?: ls_ret ?: boost_ret ?: bypass_ret;
+	/* Keep the sink isolated if the source path cannot be verified off. */
+	if (!ret)
+		ret = ext_otg_gpio(chg, chg->ext_ovp, "input OVP",
+				  chg->ext_ovp_saved);
+	if (ret) {
+		dev_err(chg->dev, "external OTG rollback failed: %d\n", ret);
+		return ret;
+	}
+	chg->ext_active = false;
+	if (!chg->ext_stopping && chg->tcpm_psy)
+		schedule_delayed_work(&chg->psy_work, 0);
+	return 0;
+}
+
+static int enable_ext_otg(struct regulator_dev *rdev)
+{
+	struct max77759_charger *chg = rdev_get_drvdata(rdev);
+	unsigned int status, cfg;
+	int ret;
+
+	guard(mutex)(&chg->lock);
+	if (chg->ext_stopping || chg->ext_active ||
+	    chg->mode != MAX77759_CHGR_MODE_OFF)
+		return -EBUSY;
+
+	ret = regmap_read_bypassed(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_00,
+				   &cfg);
+	if (ret)
+		return ret;
+	if (FIELD_GET(MAX77759_CHGR_REG_CHG_CNFG_00_MODE, cfg) !=
+	    MAX77759_CHGR_MODE_OFF)
+		return -EBUSY;
+
+	ret = regmap_read_bypassed(chg->regmap, MAX77759_CHGR_REG_CHG_INT_OK,
+				   &status);
+	if (ret)
+		return ret;
+	if (status & (MAX77759_CHGR_REG_CHG_INT_CHGIN |
+		      MAX77759_CHGR_REG_CHG_INT_WCIN))
+		return -EBUSY;
+
+	ret = regmap_read_bypassed(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_11,
+				   &chg->ext_vbyp);
+	if (ret)
+		return ret;
+	ret = regmap_read_bypassed(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_18,
+				   &cfg);
+	if (ret)
+		return ret;
+	chg->ext_vpgm = cfg & MAX77759_EXT_OTG_V_PGM;
+	ret = regmap_read_bypassed(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_12,
+				   &cfg);
+	if (ret)
+		return ret;
+	chg->ext_insel = cfg & MAX77759_EXT_OTG_INSEL;
+	ret = gpiod_get_value_cansleep(chg->ext_ovp);
+	if (ret < 0)
+		return ret;
+	chg->ext_ovp_saved = ret;
+	chg->ext_active = true;
+
+	/*
+	 * The input switch joins the connector to the board VBUS node the
+	 * boost and LS1 feed, so it has to stay closed while sourcing (the
+	 * vendor flow only opens it for 10 ms around LS1 when VBUS is not at
+	 * vSafe0V, which this path refuses). Self-charging is prevented by
+	 * masking CHGIN/WCIN below instead.
+	 */
+	ret = ext_otg_gpio(chg, chg->ext_ovp, "input OVP", 1);
+	if (ret)
+		goto rollback;
+	ret = ext_otg_program_bypass(chg, true);
+	if (ret)
+		goto rollback;
+	ret = ext_otg_gpio(chg, chg->ext_boost, "boost", 1);
+	if (ret)
+		goto rollback;
+	usleep_range(5000, 5100);
+	ret = ext_otg_gpio(chg, chg->ext_ls, "LS1", 1);
+	if (ret)
+		goto rollback;
+	msleep(30);
+	ret = ext_otg_gpio(chg, chg->ext_mode, "mode", 1);
+	if (ret)
+		goto rollback;
+	usleep_range(5000, 5100);
+	ret = ext_otg_reg(chg, MAX77759_CHGR_REG_CHG_CNFG_00,
+			  MAX77759_CHGR_REG_CHG_CNFG_00_MODE,
+			  MAX77759_CHGR_MODE_OFF);
+	if (!ret)
+		return 0;
+
+rollback:
+	ext_otg_off(chg);
+	return ret;
+}
+
+static int disable_ext_otg(struct regulator_dev *rdev)
+{
+	struct max77759_charger *chg = rdev_get_drvdata(rdev);
+
+	guard(mutex)(&chg->lock);
+	return ext_otg_off(chg);
+}
+
+static int ext_otg_status(struct regulator_dev *rdev)
+{
+	struct max77759_charger *chg = rdev_get_drvdata(rdev);
+
+	guard(mutex)(&chg->lock);
+	return gpiod_get_value_cansleep(chg->ext_ls);
+}
+
+static const struct regulator_ops ext_otg_ops = {
+	.enable = enable_ext_otg,
+	.disable = disable_ext_otg,
+	.is_enabled = ext_otg_status,
+};
+
+static const struct regulator_desc ext_otg_desc = {
+	.name = "external-otg",
+	.of_match = of_match_ptr("external-otg-regulator"),
+	.owner = THIS_MODULE,
+	.ops = &ext_otg_ops,
+	.fixed_uV = 5000000,
+	.n_voltages = 1,
+};
+
+static void max77759_ext_otg_stop(void *data)
+{
+	struct max77759_charger *chg = data;
+
+	guard(mutex)(&chg->lock);
+	chg->ext_stopping = true;
+	ext_otg_off(chg);
+}
+
+static int max77759_ext_otg_init(struct max77759_charger *chg)
+{
+	struct device *dev = chg->dev;
+	struct regulator_config cfg = {
+		.dev = dev,
+		.driver_data = chg,
+		.of_node = dev_of_node(dev),
+	};
+	struct regulator_dev *rdev;
+	int ret;
+
+	if (!device_property_present(dev, "otg-boost-gpios"))
+		return 0;
+
+	chg->ext_ls = devm_gpiod_get(dev, "otg-load-switch", GPIOD_OUT_LOW);
+	if (IS_ERR(chg->ext_ls))
+		return PTR_ERR(chg->ext_ls);
+	chg->ext_boost = devm_gpiod_get(dev, "otg-boost", GPIOD_OUT_LOW);
+	if (IS_ERR(chg->ext_boost))
+		return PTR_ERR(chg->ext_boost);
+	chg->ext_mode = devm_gpiod_get(dev, "otg-boost-mode", GPIOD_OUT_LOW);
+	if (IS_ERR(chg->ext_mode))
+		return PTR_ERR(chg->ext_mode);
+	chg->ext_ovp = devm_gpiod_get(dev, "otg-input-ovp", GPIOD_ASIS);
+	if (IS_ERR(chg->ext_ovp))
+		return PTR_ERR(chg->ext_ovp);
+
+	ret = devm_add_action_or_reset(dev, max77759_ext_otg_stop, chg);
+	if (ret)
+		return ret;
+
+	rdev = devm_regulator_register(dev, &ext_otg_desc, &cfg);
+	return PTR_ERR_OR_ZERO(rdev);
+}
+
+static void max77759_charger_shutdown(struct platform_device *pdev)
+{
+	max77759_ext_otg_stop(platform_get_drvdata(pdev));
+}
 
 static irqreturn_t irq_handler(int irq, void *data)
 {
@@ -586,6 +872,18 @@ static int max77759_charger_init(struct max77759_charger *chg)
 	if (ret)
 		goto relock;
 
+	/*
+	 * Disable the fast-charge safety timer, as max77705 does. Nothing
+	 * re-arms it: once it expires the charger stops until the cable is
+	 * replugged, which happens whenever the system load keeps a charge
+	 * from finishing in time. Termination at the float voltage still
+	 * ends a normal charge.
+	 */
+	ret = regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_01,
+				 MAX77759_CHGR_REG_CHG_CNFG_01_FCHGTIME, 0);
+	if (ret)
+		goto relock;
+
 	return unlock_prot_regs(chg, false);
 
 relock:
@@ -678,6 +976,24 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
 	return NOTIFY_OK;
 }
 
+/*
+ * The notifier only sees changes after it is registered. If the TCPM source
+ * supply already came online (charger probed after attach, e.g. as a module
+ * or with async probe losing the race), nothing would ever turn charging back
+ * on until the next replug. Pick it up once at probe.
+ */
+static int find_tcpm_psy(struct power_supply *psy, void *data)
+{
+	struct max77759_charger *chg = data;
+
+	if (!strstarts(psy->desc->name, "tcpm-source"))
+		return 0;
+
+	chg->tcpm_psy = psy;
+	schedule_delayed_work(&chg->psy_work, 0);
+	return 1;
+}
+
 static void max_tcpci_unregister_psy_notifier(void *nb)
 {
 	power_supply_unreg_notifier(nb);
@@ -685,7 +1001,7 @@ static void max_tcpci_unregister_psy_notifier(void *nb)
 
 static int max77759_charger_probe(struct platform_device *pdev)
 {
-	struct regulator_config chgin_otg_reg_cfg;
+	struct regulator_config chgin_otg_reg_cfg = {};
 	struct power_supply_config psy_cfg;
 	struct device *dev = &pdev->dev;
 	struct max77759_charger *chg;
@@ -749,6 +1065,12 @@ static int max77759_charger_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret,
 				     "Failed to add devm action to unregister psy notifier\n");
 
+	ret = max77759_ext_otg_init(chg);
+	if (ret)
+		return dev_err_probe(dev, ret, "external OTG regulator\n");
+
+	power_supply_for_each_psy(chg, find_tcpm_psy);
+
 	return max77759_init_irqhandler(chg);
 }
 
@@ -764,6 +1086,8 @@ static struct platform_driver max77759_charger_driver = {
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = max77759_charger_probe,
+	.remove = max77759_charger_shutdown,
+	.shutdown = max77759_charger_shutdown,
 	.id_table = max77759_charger_id,
 };
 module_platform_driver(max77759_charger_driver);
