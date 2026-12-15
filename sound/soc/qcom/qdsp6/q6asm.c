@@ -733,7 +733,7 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 		case ASM_DATA_CMD_READ_V2:
 		case ASM_DATA_CMD_WRITE_V2:
 		if (result->status != 0)
-			dev_err(ac->dev, "q6asm data rsp cmd=0x%x status=0x%x\n", result->opcode, result->status);
+			dev_dbg(ac->dev, "q6asm data rsp cmd=0x%x status=0x%x\n", result->opcode, result->status);
 			/* response as result of close stream */
 			goto done;
 		default:
