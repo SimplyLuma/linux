@@ -215,7 +215,24 @@ static void __init early_fdt_strip_nops(void *fdt)
 	}
 
 	if (d != s) {
+		u32 version = be32_to_cpu(b[5]);
+		u32 off_strings = be32_to_cpu(b[3]);
+		u32 size_strings = be32_to_cpu(b[8]);
+
 		*d = cpu_to_be32(0x9);	/* new FDT_END */
+
+		/*
+		 * Shrink the header to the compacted tree: the struct block
+		 * now ends at the new FDT_END, and the blob ends at the
+		 * strings block instead of the stale padded tail.
+		 */
+		if (version >= 3)
+			b[9] = cpu_to_be32((u32)((char *)d + 4 - (char *)fdt -
+						   off_struct));
+		if (version >= 2 && off_strings >= off_struct &&
+		    off_strings + size_strings <= totalsize)
+			b[1] = cpu_to_be32(ALIGN(off_strings + size_strings, 4));
+
 		pr_notice("FDT: stripped %u NOPs from /chosen padding\n", nops);
 	}
 }
