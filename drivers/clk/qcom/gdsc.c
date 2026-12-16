@@ -16,7 +16,6 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset-controller.h>
 #include <linux/slab.h>
-#include <linux/string.h>
 #include "gdsc.h"
 
 #define PWR_ON_MASK		BIT(31)
@@ -149,8 +148,6 @@ static int gdsc_toggle_logic(struct gdsc *sc, enum gdsc_status status,
 		bool wait)
 {
 	int ret;
-
-	if (sc->pd.name && (!strncmp(sc->pd.name, "cx_gdsc", 7) || !strncmp(sc->pd.name, "gx_gdsc", 7)))
 
 	if (status == GDSC_ON && sc->rsupply) {
 		ret = regulator_enable(sc->rsupply);
@@ -290,8 +287,6 @@ static int gdsc_enable(struct generic_pm_domain *domain)
 	struct gdsc *sc = domain_to_gdsc(domain);
 	int ret;
 
-	if (sc->pd.name && (!strncmp(sc->pd.name, "cx_gdsc", 7) || !strncmp(sc->pd.name, "gx_gdsc", 7)))
-
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_deassert_reset(sc);
 
@@ -349,8 +344,6 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 {
 	struct gdsc *sc = domain_to_gdsc(domain);
 	int ret;
-
-	if (sc->pd.name && (!strncmp(sc->pd.name, "cx_gdsc", 7) || !strncmp(sc->pd.name, "gx_gdsc", 7)))
 
 	if (sc->pwrsts == PWRSTS_ON)
 		return gdsc_assert_reset(sc);
