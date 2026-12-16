@@ -9011,3 +9011,7 @@ CONFIG_MEMTEST=y
 
 CONFIG_IO_URING_ZCRX=y
 CONFIG_IO_URING_BPF=y
+
+# pstore/ramoops removed 2026-12-16: useless across the cold power cycles the wedge class requires
+# CONFIG_PSTORE is not set
+# CONFIG_PSTORE_RAM is not set
