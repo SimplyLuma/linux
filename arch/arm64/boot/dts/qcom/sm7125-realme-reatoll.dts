@@ -8,7 +8,6 @@
  * The camera subsystem (CAMSS/CCI) and the CDSP remoteproc depend on
  * nodes the sm7125 device patch series adds to the base dtsi; they are
  * left out of this DT until that series is ported.
- * of this DT until that series is ported.
  */
 
 /dts-v1/;
@@ -174,6 +173,20 @@
 		memory-region = <&qseecom_mem>;
 	};
 
+
+	smp2p_sleepstate: sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+
+		/*
+		 * ADSP SEE handshake: the sensor execution environment
+		 * holds back events while the AP-awake bit (12) is clear
+		 * and raises its own bit to wake us. Bit 12 both ways is
+		 * the downstream wiring; the wake IRQ only matters once
+		 * suspend is re-enabled.
+		 */
+		qcom,smem-states = <&adsp_smp2p_out 12>;
+		interrupts-extended = <&adsp_smp2p_in 12 IRQ_TYPE_EDGE_RISING>;
+	};
 
 	reserved-memory {
 		/* Oplus grew the TZ carveout (tz_mem) up to the modem region */
