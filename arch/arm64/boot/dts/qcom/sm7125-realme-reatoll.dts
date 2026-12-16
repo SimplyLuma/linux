@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Realme 6 Pro (RMX2061, "reattoll")
+ * Realme 6 Pro (RMX2061, "reatoll")
  *
  * Working: bootloader framebuffer, UFS, USB peripheral, keys, SD card,
  * ramoops, fuel gauge, vibrator, touchscreen, WLED backlight and GPU.
