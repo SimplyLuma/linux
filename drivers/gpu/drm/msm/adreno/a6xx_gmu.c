@@ -608,18 +608,6 @@ static int a6xx_gmu_notify_slumber(struct a6xx_gmu *gmu)
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
 	int ret;
 
-	/*
-	 * sm7125 legacy GMU: the first BOOT_SLUMBER handshake after a
-	 * cold GMU boot faults the CM3 (see a6xx_gmu_set_oob()). The
-	 * header has promised this skip since the port; honor it: skip
-	 * the handshake once. The stop path still powers the GPU down
-	 * (it force-powers-off anyway) and the next idle cycle slumbers
-	 * normally.
-	 */
-	if (gmu->first_slumber) {
-		gmu->first_slumber = false;
-		return 0;
-	}
 
 	/* Disable the power counter so the GMU isn't busy */
 	if (adreno_is_a8xx(adreno_gpu))
