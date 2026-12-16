@@ -362,11 +362,6 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	early_ioremap_init();
 
 	setup_machine_fdt(__fdt_pointer);
-	{
-		volatile unsigned long i;
-		for (i = 0; i < 2000000000; i++)
-			__asm__ volatile("nop");
-	}
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
