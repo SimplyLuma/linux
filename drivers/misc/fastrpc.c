@@ -1299,8 +1299,32 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 			}
 		}
 		spin_unlock(&fl->lock);
-		if (ctx)
+		if (ctx) {
+			/*
+			 * Restart takeover: the mmaps this fl parked on the
+			 * channel at the interrupt belong to it again (the
+			 * base kernel only drains that list at channel
+			 * teardown, and the restart path skips the fresh
+			 * fastrpc_get_args that would reuse them). Without
+			 * this, every suspend-interrupted invoke pins its
+			 * dma buffers for the lifetime of the session - one
+			 * park per suspend cycle for a long-lived process
+			 * such as the SSC. Only take back the bufs this fl
+			 * parked, never another user's.
+			 */
+			unsigned long flags;
+
+			spin_lock_irqsave(&fl->cctx->lock, flags);
+			list_for_each_entry_safe(buf, b,
+						 &fl->cctx->invoke_interrupted_mmaps,
+						 node) {
+				if (buf->fl == fl)
+					list_move_tail(&buf->node,
+							       &fl->mmaps);
+			}
+			spin_unlock_irqrestore(&fl->cctx->lock, flags);
 			goto restart;
+		}
 	}
 
 	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
