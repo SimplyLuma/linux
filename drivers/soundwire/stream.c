@@ -348,7 +348,7 @@ static int sdw_enable_disable_slave_ports(struct sdw_bus *bus,
 			"Slave chn_en reg write failed:%d port:%d\n",
 			ret, t_params->port_num);
 
-	pr_info("sdwse port=%d bank=%d en=%d ch_mask=0x%x ret=%d\n",
+	pr_debug("sdwse port=%d bank=%d en=%d ch_mask=0x%x ret=%d\n",
 		 p_rt->num, bus->params.next_bank, en, p_rt->ch_mask, ret);
 
 	return ret;
