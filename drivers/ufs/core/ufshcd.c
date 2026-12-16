@@ -1456,7 +1456,21 @@ static int ufshcd_clock_scaling_prepare(struct ufs_hba *hba, u64 timeout_us)
 	mutex_lock(&hba->host->scan_mutex);
 	blk_mq_quiesce_tagset(&hba->host->tag_set);
 	mutex_lock(&hba->wb_mutex);
-	down_write(&hba->clk_scaling_lock);
+	/*
+	 * Never queue behind the scaling lock. A dev command that lost its
+	 * completion (e.g. an exception event handler blocked inside
+	 * blk_execute_rq()) holds the lock as a reader for unbounded time,
+	 * and a queued writer would then block every subsequent reader too,
+	 * including the dev commands that error recovery needs. Skip this
+	 * scaling round instead; devfreq polls again in 60 ms.
+	 */
+	if (!down_write_trylock(&hba->clk_scaling_lock)) {
+		ret = -EBUSY;
+		mutex_unlock(&hba->wb_mutex);
+		blk_mq_unquiesce_tagset(&hba->host->tag_set);
+		mutex_unlock(&hba->host->scan_mutex);
+		goto out;
+	}
 
 	if (!hba->clk_scaling.is_allowed ||
 	    ufshcd_wait_for_pending_cmds(hba, timeout_us)) {
