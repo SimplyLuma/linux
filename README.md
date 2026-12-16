@@ -4,28 +4,36 @@ Kernel source for [Luma Mobile](https://simplyluma.com). Device support lives
 in [SimplyLuma/luma](https://github.com/SimplyLuma/luma) under `devices/`; this
 repository holds only kernels.
 
-## One branch per SoC family
+## Branches
 
-Each SoC family gets one long-lived branch. Every device on that SoC builds
-from it, so a new phone on a supported chip needs a device manifest, not a new
-kernel.
+One kernel for every ARM device: a base branch on the current upstream stable
+series (`luma-7.2`) and one branch per SoC family, named as the upstream kernel
+names the chip, lower case (`sm7250`, `sdm845`, `milos`, …), carrying only
+patches on top of the base. `main` holds this README and is not built. The
+current list and the full rules are in
+[docs/kernel.md](https://github.com/SimplyLuma/luma/blob/main/docs/kernel.md).
 
-| Branch | SoC | Upstream base | Devices |
-|---|---|---|---|
-| [`milos`](https://github.com/SimplyLuma/linux/tree/milos) | Qualcomm SM7635 (milos) | [milos-mainline/linux](https://github.com/milos-mainline/linux) | Fairphone 6 |
+## Contributing
 
-Rules for a branch:
-
-- It starts from a public upstream tree for that SoC (mainline Linux or the
-  SoC's mainlining community tree) and keeps upstream history.
-- Luma changes are ordinary commits on top, one change per commit, with the
-  original author kept.
-- Per-device build inputs (exact `.config`, device-tree overlays, build steps)
-  go in `luma/<device>/<release>/` on that branch, not in the kernel tree.
-- Moving to a new upstream base means a rebase onto the new base, with the old
-  tip kept as a tag.
-- No firmware blobs, keys or other secrets, ever. Firmware is listed by name
-  and hash in the device manifest in SimplyLuma/luma and stays on the device.
+- Open the pull request against your SoC family's branch, never against
+  `luma-7.2` or `main`. No branch for your family yet? Ask in an issue at
+  https://github.com/SimplyLuma/luma/issues; Luma creates it at the current
+  base.
+- Rebase onto the current base; no merge commits.
+- Every commit carries its author's `Signed-off-by` (Developer Certificate of
+  Origin): `git commit -s`, or `git rebase --signoff` for existing commits. A
+  pull request with an unsigned commit is not merged.
+- Real commits: original authors, `Link:` tags, licence and SPDX lines kept.
+  Name the origin of anything from a vendor kernel.
+- Device trees as source `.dts` on the family `.dtsi`, never decompiled.
+- Config as the family fragment `luma/config/<family>.fragment`, not a full
+  `.config` and none per device.
+- Source only: no prebuilt modules, firmware blobs, archives, keys or secrets.
+  Firmware is listed by name and hash in the device's manifest in
+  SimplyLuma/luma.
+- The device itself (`devices/<vendor>/<codename>/`) is a separate pull
+  request in SimplyLuma/luma, against `devices/<codename>`
+  ([docs/devices.md](https://github.com/SimplyLuma/luma/blob/main/docs/devices.md)).
 
 ## Tags: one per shipped kernel
 
