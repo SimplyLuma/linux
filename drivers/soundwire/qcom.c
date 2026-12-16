@@ -1069,7 +1069,7 @@ static int qcom_swrm_transport_params(struct sdw_bus *bus,
 	value |= pcfg->off2 << SWRM_DP_PORT_CTRL_OFFSET2_SHFT;
 	value |= pcfg->si & 0xff;
 
-	pr_info("qsqt port=%d bank=%d ctrl=0x%x\n", params->port_num, bank, value);
+	pr_debug("qsqt port=%d bank=%d ctrl=0x%x\n", params->port_num, bank, value);
 
 	ret = ctrl->reg_write(ctrl, reg, value);
 	if (ret)
