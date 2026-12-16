@@ -6573,6 +6573,10 @@ static void ufshcd_exception_event_handler(struct work_struct *work)
 		return;
 	}
 
+	/* FIXME: remove once the idle UFS wedge trigger is identified */
+	dev_info(hba->dev, "%s: exception event status 0x%08x\n",
+		 __func__, status);
+
 	trace_ufshcd_exception_event(hba, status);
 
 	if (status & hba->ee_drv_mask & MASK_EE_URGENT_BKOPS)
