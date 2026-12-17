@@ -2,11 +2,13 @@
 
 #include <linux/aperture.h>
 #include <linux/clk.h>
+#include <linux/interconnect.h>
 #include <linux/minmax.h>
 #include <linux/of_address.h>
 #include <linux/of_clk.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_data/simplefb.h>
+
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_domain.h>
@@ -248,6 +250,12 @@ struct simpledrm_device {
 	int pwr_dom_count;
 	struct device **pwr_dom_devs;
 	struct device_link **pwr_dom_links;
+#endif
+
+	/* interconnects */
+#if defined CONFIG_OF && defined CONFIG_INTERCONNECT
+	unsigned int icc_count;
+	struct icc_path **icc_paths;
 #endif
 
 	/* modesetting */
@@ -571,6 +579,86 @@ static int simpledrm_device_attach_genpd(struct simpledrm_device *sdev)
 }
 #endif
 
+#if defined CONFIG_OF && defined CONFIG_INTERCONNECT
+/*
+ * Interconnect handling
+ * ---------------------
+ *
+ * The firmware leaves the display engine scanning out of memory through the
+ * SoC's interconnect. Once all other consumers of an interconnect provider
+ * have probed, the provider drops every bandwidth vote it does not know
+ * about, starving the scanout. Hold a vote on each path listed in the
+ * "interconnects" property for as long as the framebuffer is in use. The
+ * bandwidth covers scanning out the framebuffer twice per frame at 60 Hz;
+ * the panel actually scans out at 90 Hz (~0.93 GB/s) and the 2x factor is
+ * what covers it (~1.24 GB/s voted) - never reduce the factor without
+ * re-evaluating the 90 Hz rate.
+ */
+static void simpledrm_device_release_interconnects(void *res)
+{
+	struct simpledrm_device *sdev = res;
+	unsigned int i;
+
+	for (i = 0; i < sdev->icc_count; ++i)
+		icc_put(sdev->icc_paths[i]);
+}
+
+static int simpledrm_device_init_interconnects(struct simpledrm_device *sdev)
+{
+	struct device *dev = sdev->sysfb.dev.dev;
+	struct device_node *of_node = dev->of_node;
+	u64 bw = (u64)sdev->sysfb.fb_pitch * sdev->sysfb.fb_mode.vdisplay * 60 * 2;
+	unsigned int i;
+	int count, ret;
+
+	if (dev_get_platdata(dev) || !of_node)
+		return 0;
+
+	/* Each path is a source and a destination phandle. */
+	count = of_count_phandle_with_args(of_node, "interconnects",
+					   "#interconnect-cells") / 2;
+	if (count <= 0)
+		return 0;
+
+	sdev->icc_paths = devm_kcalloc(dev, count, sizeof(*sdev->icc_paths),
+				       GFP_KERNEL);
+	if (!sdev->icc_paths)
+		return -ENOMEM;
+
+	for (i = 0; i < count; ++i) {
+		struct icc_path *path = of_icc_get_by_index(dev, i);
+
+		if (IS_ERR(path)) {
+			ret = PTR_ERR(path);
+			if (ret == -EPROBE_DEFER)
+				goto err_put;
+			drm_err(&sdev->sysfb.dev, "could not get interconnect %u: %d\n",
+				i, ret);
+			continue;
+		}
+
+		ret = icc_set_bw(path, Bps_to_icc(bw), Bps_to_icc(bw));
+		if (ret)
+			drm_err(&sdev->sysfb.dev, "could not vote on interconnect %u: %d\n",
+				i, ret);
+		sdev->icc_paths[i] = path;
+		sdev->icc_count = i + 1;
+	}
+
+	return devm_add_action_or_reset(dev, simpledrm_device_release_interconnects,
+					sdev);
+
+err_put:
+	simpledrm_device_release_interconnects(sdev);
+	return ret;
+}
+#else
+static int simpledrm_device_init_interconnects(struct simpledrm_device *sdev)
+{
+	return 0;
+}
+#endif
+
 /*
  * Modesetting
  */
@@ -728,6 +816,10 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 	drm_dbg(dev, "display mode={" DRM_MODE_FMT "}\n", DRM_MODE_ARG(&sysfb->fb_mode));
 	drm_dbg(dev, "framebuffer format=%p4cc, size=%dx%d, stride=%d byte\n",
 		&format->format, width, height, stride);
+
+	ret = simpledrm_device_init_interconnects(sdev);
+	if (ret)
+		return ERR_PTR(ret);
 
 	/*
 	 * Memory management
@@ -896,6 +988,7 @@ static int simpledrm_pm_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(simpledrm_pm_ops, simpledrm_pm_suspend, simpledrm_pm_resume);
 
+
 static int simpledrm_probe(struct platform_device *pdev)
 {
 	struct simpledrm_device *sdev;
@@ -904,14 +997,16 @@ static int simpledrm_probe(struct platform_device *pdev)
 	int ret;
 
 	sdev = simpledrm_device_create(&simpledrm_driver, pdev);
-	if (IS_ERR(sdev))
+	if (IS_ERR(sdev)) {
 		return PTR_ERR(sdev);
+	}
 	sysfb = &sdev->sysfb;
 	dev = &sysfb->dev;
 
 	ret = drm_dev_register(dev, 0);
-	if (ret)
+	if (ret) {
 		return ret;
+	}
 
 	drm_client_setup(dev, sdev->sysfb.fb_format);
 
@@ -942,7 +1037,15 @@ static struct platform_driver simpledrm_platform_driver = {
 	.remove = simpledrm_remove,
 };
 
-module_platform_driver(simpledrm_platform_driver);
+/* Built-in, postcore (not module_platform_driver, not device_initcall):
+ * must probe before venus completes the interconnect consumer list -
+ * once all consumers probe, icc sync_state zeroes unknown votes and
+ * the splash scanout starves (sm7125). */
+static int __init simpledrm_init(void)
+{
+	return platform_driver_register(&simpledrm_platform_driver);
+}
+postcore_initcall(simpledrm_init);
 
 MODULE_DESCRIPTION(DRIVER_DESC);
 MODULE_LICENSE("GPL v2");

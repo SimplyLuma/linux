@@ -232,17 +232,63 @@ static int _dpu_core_perf_crtc_update_bus(struct dpu_kms *kms,
 		avg_bw = 0;
 		peak_bw = 0;
 	} else if (kms->perf.perf_tune.mode == DPU_PERF_MODE_FIXED) {
+		/* debugfs FIXED-mode votes are in icc units (KBps),
+		 * consistent with the API-correct votes below */
 		avg_bw = kms->perf.fix_core_ab_vote;
 		peak_bw = kms->perf.fix_core_ib_vote;
 	} else {
 		dpu_core_perf_aggregate(crtc->dev, dpu_crtc_get_client_type(crtc), &perf);
 
-		avg_bw = div_u64(perf.bw_ctl, 1000); /*Bps_to_icc*/
-		peak_bw = perf.max_per_pipe_ib;
+		/* sm7125 bwfix-v2: bw_ctl is in Bps; the interconnect API
+		 * unit is KBps (Bps_to_icc() = x/1000, see interconnect.h).
+		 * Vote the API-correct KBps value. bwfix-v1 passed raw Bps,
+		 * a 1000x over-vote that pinned the NoC at max tier: it
+		 * stopped the underruns (black flashes) but at an unmeasured
+		 * battery cost. The actual starvation bug was upstream's
+		 * avg_bw /= num_paths (see bwfix5 below): the LLCC hop is in
+		 * series with EBI, so halving the vote under-provisioned the
+		 * scanout path. Floor the avg vote at 1.2 GB/s (1200000
+		 * KBps): the 90 Hz scanout needs ~0.93 GB/s, so the floor
+		 * preserves NoC headroom at the frame boundary. Raised to
+		 * 1380000 (+15%) after the #87 A/B campaign: best runs 3x 2
+		 * underruns/45s vs 6-8 at 1.2M (noise-limited). #90 tested
+		 * 1800000: zero effect on the underrun rate (~1.6/min
+		 * interaction), and a FIXED-mode ab=ib=6.4M debugfs test made
+		 * it 4x WORSE (~6/min) - the ab vote is NOT the lever for
+		 * the residual flicker (class = DPU underruns, see the
+		 * dpu_encoder.c telemetry). 17 Nov vendor recheck
+		 * (atoll-sde.dtsi, kernel_realme_sm7125): data-bus vectors
+		 * are ab=0/ib=6.4M on-off only, max-core-ab 3.9M, min-core-ib
+		 * 2.4M; vendor never fine-tunes ab, so this floor stays a
+		 * conservative safety net, not a fix. If underruns
+		 * regress after this change, raise the floor or restore
+		 * bwfix-v1 from audit-fix-backup-20261116. Upstream is
+		 * converting dpu bw_ctl to KBps (Baryshkov series) - re-audit
+		 * this hunk at the next kernel bump. */
+		avg_bw = max_t(u32,
+				(u32)min_t(u64, perf.bw_ctl, 4290000000ULL) / 1000,
+				1380000);
+		/* sm7125 ibfix: mainline min_dram_ib (1600000 KBps) is a
+		 * sc7180-Chromebook value and under-provisions this panel:
+		 * 90 Hz FHD+ scanout with concurrent GPU traffic underruns
+		 * at that ib (39-149 underruns/min measured on build #86
+		 * vs 3.3/min on #81, which accidentally pinned max tier).
+		 * The real platform value is the downstream atoll (sm7125)
+		 * vendor DT: sde data bus and disp RSC mnoc/llcc/ebi all
+		 * vote ib 6400000 KBps (atoll-sde.dtsi vectors-KBps,
+		 * realme6Pro-kernel-source). A 6.8 GB/s debugfs pin test
+		 * showed 0 underruns over 2000+ vsyncs, confirming the
+		 * DDR tier is the lever. avg stays the honest computed
+		 * bw_ctl in KBps (see bwfix-v2 comment above). */
+		peak_bw = max_t(u32, (u32)perf.max_per_pipe_ib, 6400000);
 	}
 
-	avg_bw /= kms->num_paths;
-
+	/* sm7125 bwfix5: do not divide avg_bw across paths. Upstream
+	 * assumes parallel paths (sdm845: independent MDP0/MDP1 masters).
+	 * On sm7125 path[1] is the LLCC hop of the SAME stream (MDP0 ->
+	 * gemnoc -> LLCC -> EBI): the hops are in series, so each hop
+	 * gets the full-stream vote. Halving it would drop the EBI tier --
+	 * nothing else on this board votes ab on EBI. */
 	for (i = 0; i < kms->num_paths; i++)
 		icc_set_bw(kms->path[i], avg_bw, peak_bw);
 

@@ -253,3 +253,13 @@ config SND_SOC_X1E80100
 	  Say Y or M if you want to use audio device on this SoCs.
 
 endif #SND_SOC_QCOM
+
+config SND_SOC_QDSP6_Q6VOICE_DAI
+	tristate
+
+config SND_SOC_QDSP6_Q6VOICE
+	tristate "QDSP6 Q6Voice audio driver"
+	depends on SND_SOC_QDSP6_COMMON
+	select SND_SOC_QDSP6_Q6VOICE_DAI
+	help
+	  Support for Qualcomm shared session management for q6voice services

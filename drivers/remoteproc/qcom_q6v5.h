@@ -30,6 +30,7 @@ struct qcom_q6v5 {
 	int stop_irq;
 
 	bool handover_issued;
+	bool handover_irq_armed;
 
 	struct completion start_done;
 	struct completion stop_done;

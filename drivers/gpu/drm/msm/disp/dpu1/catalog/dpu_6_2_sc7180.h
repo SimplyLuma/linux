@@ -137,7 +137,12 @@ static const struct dpu_intf_cfg sc7180_intf[] = {
 		.base = 0x6a800, .len = 0x2c0,
 		.type = INTF_DSI,
 		.controller_id = MSM_DSI_CONTROLLER_0,
-		.prog_fetch_lines_worst_case = 24,
+		/* sm7125 sess 65: raise 24 -> 96 so the needed-fetch window exceeds the
+		 * panel VFP (~53 lines at 90Hz): the next frame's fetch then arms at
+		 * VFP start (right after the last active fetch) instead of ~12 lines
+		 * before vstart, giving the full porch (~240us) to absorb NoC
+		 * wake latency and avoid the frame-start INTF FIFO underrun. */
+		.prog_fetch_lines_worst_case = 96,
 		.intr_underrun = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR, 26),
 		.intr_vsync = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR, 27),
 		.intr_tear_rd_ptr = DPU_IRQ_IDX(MDP_INTF1_TEAR_INTR, 2),

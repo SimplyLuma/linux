@@ -19,6 +19,7 @@
 #include <linux/rpmsg.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <uapi/misc/fastrpc.h>
 #include <linux/of_reserved_mem.h>
@@ -248,6 +249,12 @@ struct fastrpc_invoke_ctx {
 	struct fastrpc_invoke_args *args;
 	struct fastrpc_buf_overlap *olaps;
 	struct fastrpc_channel_ctx *cctx;
+	/* Its wait was cut short by a signal; the DSP still owns it. */
+	bool interrupted;
+	/* ctx-owned copy of the interrupted invoke args: the caller frees
+	 * its array on return, and a restart is only recognized by
+	 * matching against this copy. */
+	struct fastrpc_invoke_args *saved_args;
 };
 
 struct fastrpc_session_ctx {
@@ -568,6 +575,7 @@ static void fastrpc_context_free(struct kref *ref)
 	idr_remove(&cctx->ctx_idr, ctx->ctxid >> 4);
 	spin_unlock_irqrestore(&cctx->lock, flags);
 
+	kfree(ctx->saved_args);
 	kfree(ctx->maps);
 	kfree(ctx->olaps);
 	kfree(ctx);
@@ -1259,6 +1267,66 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 		return -EPERM;
 	}
 
+	/*
+	 * A call interrupted by a signal (the freezer, on system suspend) is
+	 * restarted with the same arguments. The DSP still holds the first
+	 * message: wait for its answer again instead of sending it twice,
+	 * which crashed the ADSP sensor process at resume.
+	 */
+	if (!kernel) {
+		struct fastrpc_invoke_ctx *ictx;
+
+		spin_lock(&fl->lock);
+		list_for_each_entry(ictx, &fl->pending, node) {
+			if (ictx->interrupted && ictx->pid == current->pid) {
+				/*
+				 * Only a restart of the SAME invoke may take
+				 * over the pending context: same scalars and
+				 * identical argument buffers, matched against
+				 * the ctx-owned copy (the caller array is
+				 * gone). A different invoke that happens to
+				 * share the scalars must not hijack it and
+				 * return the stale result.
+				 */
+				if (ictx->sc == sc && ictx->saved_args &&
+				    !memcmp(ictx->saved_args, args,
+					    ictx->nscalars * sizeof(*args))) {
+					ictx->interrupted = false;
+					ictx->args = args;
+					ctx = ictx;
+				}
+				break;
+			}
+		}
+		spin_unlock(&fl->lock);
+		if (ctx) {
+			/*
+			 * Restart takeover: the mmaps this fl parked on the
+			 * channel at the interrupt belong to it again (the
+			 * base kernel only drains that list at channel
+			 * teardown, and the restart path skips the fresh
+			 * fastrpc_get_args that would reuse them). Without
+			 * this, every suspend-interrupted invoke pins its
+			 * dma buffers for the lifetime of the session - one
+			 * park per suspend cycle for a long-lived process
+			 * such as the SSC. Only take back the bufs this fl
+			 * parked, never another user's.
+			 */
+			unsigned long flags;
+
+			spin_lock_irqsave(&fl->cctx->lock, flags);
+			list_for_each_entry_safe(buf, b,
+						 &fl->cctx->invoke_interrupted_mmaps,
+						 node) {
+				if (buf->fl == fl)
+					list_move_tail(&buf->node,
+							       &fl->mmaps);
+			}
+			spin_unlock_irqrestore(&fl->cctx->lock, flags);
+			goto restart;
+		}
+	}
+
 	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
@@ -1274,6 +1342,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	if (err)
 		goto bail;
 
+restart:
 	if (kernel) {
 		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
 			err = -ETIMEDOUT;
@@ -1306,6 +1375,13 @@ bail:
 	}
 
 	if (err == -ERESTARTSYS) {
+		ctx->interrupted = true;
+		/* Save the args for restart matching: the caller frees
+		 * its array when this call returns. */
+		kfree(ctx->saved_args);
+		ctx->saved_args = kmemdup(args,
+					  ctx->nscalars * sizeof(*args),
+					  GFP_KERNEL);
 		spin_lock(&fl->lock);
 		list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
 			list_del(&buf->node);

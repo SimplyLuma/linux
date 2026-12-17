@@ -511,10 +511,26 @@ static int qcom_pas_attach(struct rproc *rproc)
 	bool ready_state;
 	bool crash_state;
 	bool stop_state;
+	bool handover_state;
 	int ret;
 
 	pas->q6v5.handover_issued = true;
-	enable_irq(pas->q6v5.handover_irq);
+	pas->q6v5.handover_irq_armed = false;
+
+	/*
+	 * The handover line stays asserted once the bootloader handed
+	 * the remoteproc over, so arming the IRQ would only re-enter
+	 * the handler forever with "already happened". Keep the IRQ
+	 * masked while the line is asserted.
+	 */
+	ret = irq_get_irqchip_state(pas->q6v5.handover_irq,
+				IRQCHIP_STATE_LINE_LEVEL, &handover_state);
+	if (!ret && handover_state) {
+		dev_dbg(pas->dev, "handover line asserted at attach, IRQ left masked\n");
+	} else {
+		enable_irq(pas->q6v5.handover_irq);
+		pas->q6v5.handover_irq_armed = true;
+	}
 
 	pas->q6v5.running = true;
 	ret = irq_get_irqchip_state(pas->q6v5.fatal_irq,
@@ -560,7 +576,10 @@ unroll_attach:
 	pas->rproc->state = RPROC_OFFLINE;
 	ret = -EINVAL;
 disable_running:
-	disable_irq(pas->q6v5.handover_irq);
+	if (pas->q6v5.handover_irq_armed) {
+		pas->q6v5.handover_irq_armed = false;
+		disable_irq(pas->q6v5.handover_irq);
+	}
 	pas->q6v5.running = false;
 
 	return ret;
@@ -833,6 +852,10 @@ static int qcom_pas_probe(struct platform_device *pdev)
 
 	rproc->has_iommu = of_property_present(pdev->dev.of_node, "iommus");
 	rproc->auto_boot = desc->auto_boot;
+
+	if (of_property_present(pdev->dev.of_node, "qcom,no-auto-boot"))
+		rproc->auto_boot = false;
+
 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
 
 	pas = rproc->priv;
