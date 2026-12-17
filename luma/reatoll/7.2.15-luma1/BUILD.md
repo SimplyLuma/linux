@@ -75,19 +75,14 @@ The published source is
 `arch/arm64/boot/dts/qcom/sm7125-realme-reatoll.dts`, on the family
 `sm7125.dtsi`, with SPDX license identifiers.
 
-The DTB in the historical boot-860 image has a different lineage: it was
-recovered by decompiling the boot-851 DTB and applying a one-node text patch.
-Luma forbids decompiled DTB inputs, so the recovered DTS, patch and helper
-are not committed. Their base and final DTB SHA-256 digests are
-`6b93a1e6a9d514a6e56227a2bd875bb6ee071c61799b2815f7a569924b799b4c` and
-`282f337c00b5bcb81929f7c2b4f6a57f0636119073171ff7da5d830ba8e37818`.
-Forensic reproduction evidence is available for maintainer review, and an
-explicit exception for this historical lineage is requested in
-[SimplyLuma/linux#12](https://github.com/SimplyLuma/linux/pull/12).
+The DTB in the historical boot-860 image has a different lineage and is not
+part of this contribution. No exception to Luma's source-only rule is
+requested. Recovered decompiled material and helpers remain outside git and
+will not be submitted.
 
-Until upstream decides that request and the in-tree DTB is built and
-qualified, do not represent the deployed DTB as built from the published
-source or substitute the in-tree DTB for the deployed boot artifact.
+Build the in-tree DTB from this source and qualify it on hardware before
+representing it as the deployed DTB source or substituting it for the deployed
+boot artifact. Until then, source/deployed equivalence is not claimed.
 
 ## Boot image
 
