@@ -24105,6 +24105,13 @@ T:	git git://linuxtv.org/media_tree.git
 F:	Documentation/devicetree/bindings/media/i2c/samsung,s5k3m5.yaml
 F:	drivers/media/i2c/s5k3m5.c
 
+SAMSUNG S5K3M5SX CAMERA DRIVER
+M:	Davide Ariel Rossolato <arielrossolato@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Odd fixes
+F:	Documentation/devicetree/bindings/media/i2c/samsung,s5k3m5sx.yaml
+F:	drivers/media/i2c/s5k3m5sx.c
+
 SAMSUNG S5K5BAF CAMERA DRIVER
 M:	Sylwester Nawrocki <s.nawrocki@samsung.com>
 M:	Andrzej Hajda <andrzej.hajda@intel.com>
