@@ -192,9 +192,9 @@ static unsigned int glink_smem_tx_write_one(struct glink_smem_pipe *pipe,
 	return head;
 }
 
-static void glink_smem_tx_write(struct qcom_glink_pipe *glink_pipe,
-				const void *hdr, size_t hlen,
-				const void *data, size_t dlen)
+static int glink_smem_tx_write(struct qcom_glink_pipe *glink_pipe,
+			       const void *hdr, size_t hlen,
+			       const void *data, size_t dlen)
 {
 	struct glink_smem_pipe *pipe = to_smem_pipe(glink_pipe);
 	unsigned int head;
@@ -205,7 +205,13 @@ static void glink_smem_tx_write(struct qcom_glink_pipe *glink_pipe,
 		dev_err_ratelimited(&pipe->smem->dev,
 					 "tx head out of range: %u (len %zu)\n",
 					 head, pipe->native.length);
-		return;
+		/*
+		 * The fifo head is corrupt: the message would be written
+		 * somewhere the remote side never looks, and the caller must
+		 * not believe it was sent. Report the transport error instead
+		 * of dropping the packet silently.
+		 */
+		return -EIO;
 	}
 
 	head = glink_smem_tx_write_one(pipe, head, hdr, hlen);
@@ -220,6 +226,8 @@ static void glink_smem_tx_write(struct qcom_glink_pipe *glink_pipe,
 	wmb();
 
 	*pipe->head = cpu_to_le32(head);
+
+	return 0;
 }
 
 static void glink_smem_tx_kick(struct qcom_glink_pipe *glink_pipe)

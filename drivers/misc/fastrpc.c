@@ -249,12 +249,17 @@ struct fastrpc_invoke_ctx {
 	struct fastrpc_invoke_args *args;
 	struct fastrpc_buf_overlap *olaps;
 	struct fastrpc_channel_ctx *cctx;
-	/* Its wait was cut short by a signal; the DSP still owns it. */
+	/* Its wait was cut short by a signal (or by the kernel-invoke
+	 * timeout); the DSP still owns it and its buffers. */
 	bool interrupted;
-	/* ctx-owned copy of the interrupted invoke args: the caller frees
-	 * its array on return, and a restart is only recognized by
-	 * matching against this copy. */
+	/* ctx-owned copy of the invoke args: the caller frees its array on
+	 * return, and a restart is only recognized by matching against this
+	 * copy. Taken before anything is sent, see fastrpc_internal_invoke(). */
 	struct fastrpc_invoke_args *saved_args;
+	/* Buffers of this very invoke that are parked while the DSP owns it.
+	 * Protected by fl->lock, like fl->mmaps, so a buffer is always on
+	 * exactly one of the two lists. */
+	struct list_head interrupted_bufs;
 };
 
 struct fastrpc_session_ctx {
@@ -287,7 +292,6 @@ struct fastrpc_channel_ctx {
 	struct fastrpc_device *secure_fdevice;
 	struct fastrpc_device *fdevice;
 	struct fastrpc_buf *remote_heap;
-	struct list_head invoke_interrupted_mmaps;
 	bool secure;
 	bool unsigned_support;
 	u64 dma_mask;
@@ -300,6 +304,21 @@ struct fastrpc_device {
 	bool secure;
 };
 
+/*
+ * Locking, fastrpc:
+ *
+ *  fl->lock    protects fl->maps, fl->mmaps, fl->pending and the
+ *              interrupted_bufs list of every context of that user. A
+ *              buffer is moved between fl->mmaps and a context's
+ *              interrupted_bufs list only with fl->lock held, so it is
+ *              always on exactly one of the two lists.
+ *  cctx->lock  protects cctx->users and cctx->ctx_idr.
+ *
+ * Order: cctx->lock may be taken before fl->lock - fastrpc_rpmsg_remove()
+ * walks cctx->users and then takes each user's lock (directly, or through
+ * fl->lock in fastrpc_notify_users()). The reverse order is never taken,
+ * and neither lock is held across anything that can sleep.
+ */
 struct fastrpc_user {
 	struct list_head user;
 	struct list_head maps;
@@ -313,7 +332,7 @@ struct fastrpc_user {
 	int client_id;
 	int pd;
 	bool is_secure_dev;
-	/* Lock for lists */
+	/* Lock for lists, see the locking notes above */
 	spinlock_t lock;
 	/* lock for allocations */
 	struct mutex mutex;
@@ -571,6 +590,18 @@ static void fastrpc_context_free(struct kref *ref)
 	if (ctx->buf)
 		fastrpc_buf_free(ctx->buf);
 
+	/*
+	 * A context that dies with buffers still parked (the late answer to a
+	 * timed out or interrupted invoke, or a channel teardown) hands them
+	 * back to their user instead of leaking the dma allocations: the user
+	 * owns them again, munmap() finds them and fastrpc_user_free() frees
+	 * whatever is left. Nothing can touch these buffers any more: the
+	 * context leaves the ctx idr below, so no answer can be matched to it.
+	 */
+	spin_lock_irqsave(&fl->lock, flags);
+	list_splice_tail_init(&ctx->interrupted_bufs, &fl->mmaps);
+	spin_unlock_irqrestore(&fl->lock, flags);
+
 	spin_lock_irqsave(&cctx->lock, flags);
 	idr_remove(&cctx->ctx_idr, ctx->ctxid >> 4);
 	spin_unlock_irqrestore(&cctx->lock, flags);
@@ -666,6 +697,7 @@ static struct fastrpc_invoke_ctx *fastrpc_context_alloc(
 		return ERR_PTR(-ENOMEM);
 
 	INIT_LIST_HEAD(&ctx->node);
+	INIT_LIST_HEAD(&ctx->interrupted_bufs);
 	ctx->fl = user;
 	ctx->nscalars = REMOTE_SCALARS_LENGTH(sc);
 	ctx->nbufs = REMOTE_SCALARS_INBUFS(sc) +
@@ -1110,14 +1142,29 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 		} else {
 
 			if (ctx->olaps[oix].offset == 0) {
-				rlen -= ALIGN(args, FASTRPC_ALIGN) - args;
+				u64 pad = ALIGN(args, FASTRPC_ALIGN) - args;
+
+				if (rlen < pad) {
+					err = -EOVERFLOW;
+					goto bail;
+				}
+				rlen -= pad;
 				args = ALIGN(args, FASTRPC_ALIGN);
 			}
 
 			mlen = ctx->olaps[oix].mend - ctx->olaps[oix].mstart;
 
-			if (rlen < mlen)
+			/*
+			 * The payload handed to the DSP is bounded by
+			 * pkt_size; a buffer that does not fit means the
+			 * invoke description and the allocation disagree.
+			 * Report it instead of transmitting a partially
+			 * marshalled message.
+			 */
+			if (rlen < mlen) {
+				err = -EOVERFLOW;
 				goto bail;
+			}
 
 			rpra[i].buf.pv = args - ctx->olaps[oix].offset;
 			pages[i].addr = ctx->buf->dma_addr -
@@ -1160,9 +1207,19 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 		rpra[i].dma.offset = (u64) ctx->args[i].ptr;
 	}
 
+	return 0;
+
 bail:
-	if (err)
-		dev_err(dev, "Error: get invoke args failed:%d\n", err);
+	/*
+	 * Every bail-out above sets an error; a zero return here would let
+	 * fastrpc_internal_invoke() hand a partially marshalled message to
+	 * the DSP, which then answers with whatever the stale payload
+	 * describes. Keep the invariant explicit.
+	 */
+	if (!err)
+		err = -EINVAL;
+
+	dev_err(dev, "Error: get invoke args failed:%d\n", err);
 
 	return err;
 }
@@ -1252,8 +1309,6 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 				   struct fastrpc_invoke_args *args)
 {
 	struct fastrpc_invoke_ctx *ctx = NULL;
-	struct fastrpc_buf *buf, *b;
-
 	int err = 0;
 
 	if (!fl->sctx)
@@ -1301,28 +1356,27 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 		spin_unlock(&fl->lock);
 		if (ctx) {
 			/*
-			 * Restart takeover: the mmaps this fl parked on the
-			 * channel at the interrupt belong to it again (the
-			 * base kernel only drains that list at channel
-			 * teardown, and the restart path skips the fresh
-			 * fastrpc_get_args that would reuse them). Without
-			 * this, every suspend-interrupted invoke pins its
-			 * dma buffers for the lifetime of the session - one
-			 * park per suspend cycle for a long-lived process
-			 * such as the SSC. Only take back the bufs this fl
-			 * parked, never another user's.
+			 * Restart takeover: the DSP still holds the message of the
+			 * interrupted invoke, so this call waits for its answer
+			 * again instead of sending it a second time.
+			 *
+			 * The argument buffers this very context parked on the
+			 * interrupt belong to it again: the restart skips the
+			 * fastrpc_get_args() that would otherwise reuse them, and
+			 * without the move back every suspend-interrupted invoke
+			 * would pin its dma buffers for the lifetime of the session
+			 * - one park per suspend cycle for a long-lived process
+			 * such as the SSC. Only the buffers this context parked are
+			 * taken back, never those of another invoke of the same
+			 * user: the move takes fl->lock, the same lock the park
+			 * took, and a buffer is on exactly one of the two lists.
 			 */
 			unsigned long flags;
 
-			spin_lock_irqsave(&fl->cctx->lock, flags);
-			list_for_each_entry_safe(buf, b,
-						 &fl->cctx->invoke_interrupted_mmaps,
-						 node) {
-				if (buf->fl == fl)
-					list_move_tail(&buf->node,
-							       &fl->mmaps);
-			}
-			spin_unlock_irqrestore(&fl->cctx->lock, flags);
+			spin_lock_irqsave(&fl->lock, flags);
+			list_splice_tail_init(&ctx->interrupted_bufs,
+					      &fl->mmaps);
+			spin_unlock_irqrestore(&fl->lock, flags);
 			goto restart;
 		}
 	}
@@ -1330,6 +1384,25 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	if (!kernel) {
+		/*
+		 * The caller frees its argument array as soon as this returns,
+		 * while a restart is only recognized by comparing against a
+		 * copy of the arguments. Take that copy here, before anything
+		 * is sent: on the way out the only options would be to send a
+		 * message whose restart cannot be recognized - and therefore
+		 * send it twice - or to drop a context the DSP still owns when
+		 * the allocation fails.
+		 */
+		ctx->saved_args = kmemdup(args,
+					  ctx->nscalars * sizeof(*args),
+					  GFP_KERNEL);
+		if (!ctx->saved_args) {
+			err = -ENOMEM;
+			goto bail;
+		}
+	}
 
 	err = fastrpc_get_args(kernel, ctx);
 	if (err)
@@ -1366,28 +1439,36 @@ restart:
 		goto bail;
 
 bail:
-	if (err != -ERESTARTSYS && err != -ETIMEDOUT) {
+	/*
+	 * -ERESTARTSYS: the wait was cut short by a signal (the freezer, at
+	 * system suspend). This context stays on fl->pending so that the
+	 * restarted invoke can take it over and wait for the answer the DSP
+	 * still owes us.
+	 *
+	 * -ETIMEDOUT: a kernel invoke the DSP never answered. Kernel invokes
+	 * are never restarted, so this context leaves fl->pending - but the
+	 * DSP may still write the argument buffers, so they stay parked until
+	 * the late answer (dropped in fastrpc_context_free()) or the channel
+	 * teardown hands them back. Without that a following munmap() would
+	 * free memory the remote processor is still using.
+	 *
+	 * In both cases the DSP still owns the buffers, so they leave
+	 * fl->mmaps. They are tracked on this context alone, under fl->lock,
+	 * so a restart hands back exactly what this invoke parked.
+	 */
+	if (err == -ERESTARTSYS || err == -ETIMEDOUT) {
+		ctx->interrupted = true;
+		spin_lock(&fl->lock);
+		list_splice_tail_init(&fl->mmaps, &ctx->interrupted_bufs);
+		spin_unlock(&fl->lock);
+	}
+
+	if (err != -ERESTARTSYS) {
 		/* We are done with this compute context */
 		spin_lock(&fl->lock);
 		list_del(&ctx->node);
 		spin_unlock(&fl->lock);
 		fastrpc_context_put(ctx);
-	}
-
-	if (err == -ERESTARTSYS) {
-		ctx->interrupted = true;
-		/* Save the args for restart matching: the caller frees
-		 * its array when this call returns. */
-		kfree(ctx->saved_args);
-		ctx->saved_args = kmemdup(args,
-					  ctx->nscalars * sizeof(*args),
-					  GFP_KERNEL);
-		spin_lock(&fl->lock);
-		list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
-			list_del(&buf->node);
-			list_add_tail(&buf->node, &fl->cctx->invoke_interrupted_mmaps);
-		}
-		spin_unlock(&fl->lock);
 	}
 
 	if (err)
@@ -2541,7 +2622,6 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	rdev->dma_mask = &data->dma_mask;
 	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
 	INIT_LIST_HEAD(&data->users);
-	INIT_LIST_HEAD(&data->invoke_interrupted_mmaps);
 	spin_lock_init(&data->lock);
 	idr_init(&data->ctx_idr);
 	data->domain_id = domain_id;
@@ -2577,18 +2657,40 @@ static void fastrpc_notify_users(struct fastrpc_user *user)
 	spin_unlock(&user->lock);
 }
 
+/*
+ * Give every buffer parked by an interrupted or timed out invoke back to the
+ * user that owns it. The channel is going away, so the remote processor can
+ * no longer touch these dma allocations: they belong on fl->mmaps again,
+ * where munmap() finds them and fastrpc_user_free() frees whatever is left.
+ * Dropping them instead would leak one dma_alloc_coherent() block per park -
+ * and keep the addresses reserved for a DSP that is gone.
+ *
+ * Called with cctx->lock held, for a user that is on cctx->users.
+ */
+static void fastrpc_requeue_parked_bufs(struct fastrpc_user *user)
+{
+	struct fastrpc_invoke_ctx *ctx;
+	unsigned long flags;
+
+	spin_lock_irqsave(&user->lock, flags);
+	list_for_each_entry(ctx, &user->pending, node)
+		list_splice_tail_init(&ctx->interrupted_bufs, &user->mmaps);
+	spin_unlock_irqrestore(&user->lock, flags);
+}
+
 static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 {
 	struct fastrpc_channel_ctx *cctx = dev_get_drvdata(&rpdev->dev);
-	struct fastrpc_buf *buf, *b;
 	struct fastrpc_user *user;
 	unsigned long flags;
 
 	/* No invocations past this point */
 	spin_lock_irqsave(&cctx->lock, flags);
 	cctx->rpdev = NULL;
-	list_for_each_entry(user, &cctx->users, user)
+	list_for_each_entry(user, &cctx->users, user) {
 		fastrpc_notify_users(user);
+		fastrpc_requeue_parked_bufs(user);
+	}
 	spin_unlock_irqrestore(&cctx->lock, flags);
 
 	if (cctx->fdevice)
@@ -2596,9 +2698,6 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 
 	if (cctx->secure_fdevice)
 		misc_deregister(&cctx->secure_fdevice->miscdev);
-
-	list_for_each_entry_safe(buf, b, &cctx->invoke_interrupted_mmaps, node)
-		list_del(&buf->node);
 
 	if (cctx->remote_heap)
 		fastrpc_buf_free(cctx->remote_heap);

@@ -314,11 +314,11 @@ static size_t qcom_glink_tx_avail(struct qcom_glink *glink)
 	return glink->tx_pipe->avail(glink->tx_pipe);
 }
 
-static void qcom_glink_tx_write(struct qcom_glink *glink,
-				const void *hdr, size_t hlen,
-				const void *data, size_t dlen)
+static int qcom_glink_tx_write(struct qcom_glink *glink,
+			       const void *hdr, size_t hlen,
+			       const void *data, size_t dlen)
 {
-	glink->tx_pipe->write(glink->tx_pipe, hdr, hlen, data, dlen);
+	return glink->tx_pipe->write(glink->tx_pipe, hdr, hlen, data, dlen);
 }
 
 static void qcom_glink_tx_kick(struct qcom_glink *glink)
@@ -326,17 +326,22 @@ static void qcom_glink_tx_kick(struct qcom_glink *glink)
 	glink->tx_pipe->kick(glink->tx_pipe);
 }
 
-static void qcom_glink_send_read_notify(struct qcom_glink *glink)
+static int qcom_glink_send_read_notify(struct qcom_glink *glink)
 {
 	struct glink_msg msg;
+	int ret;
 
 	msg.cmd = cpu_to_le16(GLINK_CMD_READ_NOTIF);
 	msg.param1 = 0;
 	msg.param2 = 0;
 
-	qcom_glink_tx_write(glink, &msg, sizeof(msg), NULL, 0);
+	ret = qcom_glink_tx_write(glink, &msg, sizeof(msg), NULL, 0);
+	if (ret)
+		return ret;
 
 	qcom_glink_tx_kick(glink);
+
+	return 0;
 }
 
 static int qcom_glink_tx(struct qcom_glink *glink,
@@ -345,6 +350,7 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 {
 	unsigned int tlen = hlen + dlen;
 	unsigned long flags;
+	long timeout;
 	int ret = 0;
 
 	/* Reject packets that are too big */
@@ -371,22 +377,53 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 
 		if (!glink->sent_read_notify) {
 			glink->sent_read_notify = true;
-			qcom_glink_send_read_notify(glink);
+			ret = qcom_glink_send_read_notify(glink);
+			if (ret) {
+				/* keep notifications armed for the next attempt */
+				glink->sent_read_notify = false;
+				goto out;
+			}
 		}
 
 		/* Wait without holding the tx_lock */
 		spin_unlock_irqrestore(&glink->tx_lock, flags);
 
-		wait_event_timeout(glink->tx_avail_notify,
-				   qcom_glink_tx_avail(glink) >= tlen, 10 * HZ);
+		timeout = wait_event_timeout(glink->tx_avail_notify,
+					     qcom_glink_tx_avail(glink) >= tlen,
+					     10 * HZ);
 
 		spin_lock_irqsave(&glink->tx_lock, flags);
 
-		if (qcom_glink_tx_avail(glink) >= tlen)
+		if (qcom_glink_tx_avail(glink) >= tlen) {
 			glink->sent_read_notify = false;
+			continue;
+		}
+
+		/*
+		 * The remote side never released room in the fifo. Writing now
+		 * would either overwrite a message that is still in flight or
+		 * run past the fifo: report the stalled transport instead of
+		 * returning success for a packet that was never published.
+		 * Clear the notification latch so the next attempt asks again.
+		 */
+		if (!timeout) {
+			glink->sent_read_notify = false;
+			ret = -ETIMEDOUT;
+			dev_err_ratelimited(glink->dev,
+					    "tx timeout, %u bytes pending on %s\n",
+					    tlen, glink->label);
+			goto out;
+		}
 	}
 
-	qcom_glink_tx_write(glink, hdr, hlen, data, dlen);
+	ret = qcom_glink_tx_write(glink, hdr, hlen, data, dlen);
+	if (ret) {
+		dev_err_ratelimited(glink->dev,
+				    "failed to write %u bytes on %s: %d\n",
+				    tlen, glink->label, ret);
+		goto out;
+	}
+
 	qcom_glink_tx_kick(glink);
 
 out:

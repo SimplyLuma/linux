@@ -63,16 +63,33 @@ static int bu64253_i2c_write(struct bu64253 *bu, u32 pos)
 static int bu64253_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct bu64253 *bu = container_of(ctrl->handler, struct bu64253, ctrls);
+	int ret;
 
 	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
 		return -EINVAL;
 
+	/*
+	 * While the supplies are off only the request can be recorded; it is
+	 * programmed by bu64253_runtime_resume() before the lens is used again.
+	 */
+	if (!bu->powered) {
+		bu->pos = ctrl->val;
+		return 0;
+	}
+
+	/*
+	 * Powered: the cached position must describe where the lens actually
+	 * is, so it is only updated once the transfer went through. Keeping
+	 * the new value after a failed write would make the driver re-program
+	 * a position the actuator never reached.
+	 */
+	ret = bu64253_i2c_write(bu, ctrl->val);
+	if (ret)
+		return ret;
+
 	bu->pos = ctrl->val;
 
-	if (!bu->powered)
-		return 0;
-
-	return bu64253_i2c_write(bu, bu->pos);
+	return 0;
 }
 
 static const struct v4l2_ctrl_ops bu64253_ctrl_ops = {
@@ -129,19 +146,50 @@ static int bu64253_runtime_suspend(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct bu64253 *bu = sd_to_bu64253(sd);
-	int pos;
+	u32 pos;
+	int ret, ramp_ret = 0;
 
 	if (!bu->powered)
 		return 0;
 
-	/* Ramp the lens down gently to the park position. */
-	for (pos = bu->pos & ~0x3F; pos > 0; pos -= 0x40) {
-		bu64253_i2c_write(bu, pos);
+	/*
+	 * Ramp the lens down gently to the park position. A failed step only
+	 * costs a visible jump, the park write below is what has to work, so
+	 * keep the first error and report it once the lens is parked.
+	 */
+	for (pos = bu->pos & ~0x3Fu; pos > 0; pos -= 0x40) {
+		ret = bu64253_i2c_write(bu, pos);
+		if (ret && !ramp_ret)
+			ramp_ret = ret;
 		usleep_range(1000, 1010);
 	}
-	bu64253_i2c_write(bu, 0);
 
-	regulator_bulk_disable(2, bu->supplies);
+	/*
+	 * Park before cutting the supplies: the actuator must not be left
+	 * driven. If the transfer fails the lens is in an unknown position,
+	 * so keep the device powered and report the error - the next idle
+	 * period retries instead of us powering off a moving lens.
+	 */
+	ret = bu64253_i2c_write(bu, 0);
+	if (ret) {
+		dev_err(dev, "failed to park the lens: %d\n", ret);
+		return ret;
+	}
+
+	if (ramp_ret)
+		dev_warn(dev, "lens ramp incomplete: %d\n", ramp_ret);
+
+	ret = regulator_bulk_disable(2, bu->supplies);
+	if (ret) {
+		/*
+		 * The supplies may still be on: leave bu->powered set so the
+		 * next resume re-enables and re-programs them, and report the
+		 * failure instead of pretending the device is off.
+		 */
+		dev_err(dev, "failed to disable supplies: %d\n", ret);
+		return ret;
+	}
+
 	bu->powered = false;
 
 	return 0;
@@ -201,11 +249,34 @@ free_ctrls:
 
 static void bu64253_remove(struct i2c_client *client)
 {
+	struct device *dev = &client->dev;
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct bu64253 *bu = sd_to_bu64253(sd);
+	int ret;
 
 	v4l2_async_unregister_subdev(sd);
-	pm_runtime_disable(&client->dev);
+	pm_runtime_disable(dev);
+
+	/*
+	 * pm_runtime_disable() leaves a device that was still active active
+	 * (an open subdev node, or a failed suspend), so the regulator and the
+	 * parked state are dropped here. The driver is going away: warn instead
+	 * of failing, there is no caller left to report to.
+	 */
+	if (bu->powered) {
+		ret = bu64253_i2c_write(bu, 0);
+		if (ret)
+			dev_warn(dev, "failed to park the lens on removal: %d\n",
+				 ret);
+
+		ret = regulator_bulk_disable(2, bu->supplies);
+		if (ret)
+			dev_warn(dev, "failed to disable supplies on removal: %d\n",
+				 ret);
+
+		bu->powered = false;
+	}
+
 	v4l2_ctrl_handler_free(&bu->ctrls);
 }
 
