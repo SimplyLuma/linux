@@ -12,6 +12,11 @@
  *    re-applied ~100us after power-up
  *  - runtime suspend parks the lens: ramp position down in steps of
  *    64 with ~1ms delay, park at 0, then disable supplies
+ *
+ * The 0xC0 position encoding is also present in Sony's public
+ * cam_actuator_core.c; that source does not contain this board-specific
+ * supply, settling, or park sequence:
+ * https://github.com/sonyxperiadev/kernel-techpack-camera/blob/acad3e1b7ab2a568ee03c2c6163c5c213bec2c71/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c
  */
 
 #include <linux/delay.h>
