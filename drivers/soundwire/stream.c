@@ -175,6 +175,10 @@ static int sdw_program_slave_port_params(struct sdw_bus *bus,
 		addr6 = SDW_DPN_LANECTRL_B0(t_params->port_num);
 	}
 
+	pr_info("sdwsp port=%d nbank=%d si=%d off1=%d off2=%d\n",
+		 t_params->port_num, bus->params.next_bank,
+		 t_params->sample_interval, t_params->offset1, t_params->offset2);
+
 	/* Program DPN_PortCtrl register */
 	wbuf = FIELD_PREP(SDW_DPN_PORTCTRL_DATAMODE, p_params->data_mode);
 	wbuf |= FIELD_PREP(SDW_DPN_PORTCTRL_FLOWMODE, p_params->flow_mode);
@@ -343,6 +347,9 @@ static int sdw_enable_disable_slave_ports(struct sdw_bus *bus,
 		dev_err(&s_rt->slave->dev,
 			"Slave chn_en reg write failed:%d port:%d\n",
 			ret, t_params->port_num);
+
+	pr_debug("sdwse port=%d bank=%d en=%d ch_mask=0x%x ret=%d\n",
+		 p_rt->num, bus->params.next_bank, en, p_rt->ch_mask, ret);
 
 	return ret;
 }

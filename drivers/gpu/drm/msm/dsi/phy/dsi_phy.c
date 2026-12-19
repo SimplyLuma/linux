@@ -662,6 +662,7 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 					     "Failed to map phy lane base\n");
 	}
 
+
 	if (phy->cfg->has_phy_regulator) {
 		phy->reg_base = msm_ioremap_size(pdev, "dsi_phy_regulator", &phy->reg_size);
 		if (IS_ERR(phy->reg_base))

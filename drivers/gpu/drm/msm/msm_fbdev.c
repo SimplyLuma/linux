@@ -4,7 +4,10 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/console.h>
+#include <linux/delay.h>
 #include <linux/fb.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_crtc_helper.h>
@@ -86,6 +89,40 @@ static const struct drm_fb_helper_funcs msm_fbdev_helper_funcs = {
 	.fb_dirty = msm_fbdev_fb_dirty,
 };
 
+/*
+ * One-shot DSI link re-align: with the MDSS core reset (dtb resets property)
+ * the first video-mode enable comes up misaligned (rainbow/black, no FIFO
+ * errors). One full pipeline disable->enable cycle fixes it every time;
+ * replicate the userspace sysfs blank store path (fbsysfs.c store_blank).
+ */
+/* fbsysfs.c store_blank path; built-in symbol, no public header */
+extern int fb_blank_from_user(struct fb_info *info, int blank);
+
+static struct fb_info *realign_fbi;
+static bool realign_done;
+static void msm_dsi_realign_fn(struct work_struct *w)
+{
+	struct fb_info *fbi = realign_fbi;
+
+	if (!fbi || realign_done)
+		return;
+	realign_done = true;
+
+
+	console_lock();
+	fb_blank_from_user(fbi, FB_BLANK_POWERDOWN);
+	console_unlock();
+
+	msleep(2000);
+
+	console_lock();
+	fb_blank_from_user(fbi, FB_BLANK_UNBLANK);
+	console_unlock();
+
+}
+
+static DECLARE_DELAYED_WORK(realign_work, msm_dsi_realign_fn);
+
 int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
 				 struct drm_fb_helper_surface_size *sizes)
 {
@@ -146,6 +183,12 @@ int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
 
 	DBG("par=%p, %dx%d", fbi->par, fbi->var.xres, fbi->var.yres);
 	DBG("allocated %dx%d fb", fb->width, fb->height);
+
+
+
+	/* one-shot DSI re-align after fbcon takeover */
+	realign_fbi = fbi;
+	schedule_delayed_work(&realign_work, msecs_to_jiffies(3000));
 
 	return 0;
 

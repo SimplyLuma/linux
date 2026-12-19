@@ -68,6 +68,7 @@ struct q6asm_dai_rtd {
 	struct audio_client *audio_client;
 	uint32_t next_track_stream_id;
 	bool next_track;
+	bool session_opened;
 	uint32_t stream_id;
 	uint16_t session_id;
 	enum stream_state state;
@@ -89,8 +90,7 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_capture = {
 				SNDRV_PCM_INFO_MMAP_VALID |
 				SNDRV_PCM_INFO_INTERLEAVED |
 				SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME),
-	.formats =              (SNDRV_PCM_FMTBIT_S16_LE |
-				SNDRV_PCM_FMTBIT_S24_LE),
+	.formats =              SNDRV_PCM_FMTBIT_S16_LE,
 	.rates =                SNDRV_PCM_RATE_8000_48000,
 	.rate_min =             8000,
 	.rate_max =             48000,
@@ -112,8 +112,7 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_playback = {
 				SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR |
 				SNDRV_PCM_INFO_INTERLEAVED |
 				SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME),
-	.formats =              (SNDRV_PCM_FMTBIT_S16_LE |
-				SNDRV_PCM_FMTBIT_S24_LE),
+	.formats =              SNDRV_PCM_FMTBIT_S16_LE,
 	.rates =                SNDRV_PCM_RATE_8000_192000,
 	.rate_min =             8000,
 	.rate_max =             192000,
@@ -138,8 +137,7 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_playback = {
 				  SNDRV_PCM_RATE_96000 |		\
 				  SNDRV_PCM_RATE_176400 |		\
 				  SNDRV_PCM_RATE_192000),		\
-			.formats = (SNDRV_PCM_FMTBIT_S16_LE |		\
-					SNDRV_PCM_FMTBIT_S24_LE),	\
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,				\
 			.channels_min = 1,				\
 			.channels_max = 8,				\
 			.rate_min =     8000,				\
@@ -150,8 +148,7 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_playback = {
 			.rates = (SNDRV_PCM_RATE_8000_48000 |		\
 				  SNDRV_PCM_RATE_12000 |		\
 				  SNDRV_PCM_RATE_24000),		\
-			.formats = (SNDRV_PCM_FMTBIT_S16_LE |		\
-				    SNDRV_PCM_FMTBIT_S24_LE),		\
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,				\
 			.channels_min = 1,				\
 			.channels_max = 4,				\
 			.rate_min =     8000,				\
@@ -184,10 +181,13 @@ static void event_handler(uint32_t opcode, uint32_t token,
 
 	switch (opcode) {
 	case ASM_CLIENT_EVENT_CMD_RUN_DONE:
+		pr_info_ratelimited("q6asm evt RUN_DONE token=0x%x", token);
 		break;
 	case ASM_CLIENT_EVENT_CMD_EOS_DONE:
+		pr_info_ratelimited("q6asm evt EOS_DONE token=0x%x", token);
 		break;
 	case ASM_CLIENT_EVENT_DATA_WRITE_DONE:
+		pr_info_ratelimited("q6asm evt WRITE_DONE token=0x%x", token);
 		snd_pcm_period_elapsed(substream);
 		break;
 	case ASM_CLIENT_EVENT_DATA_READ_DONE:
@@ -197,7 +197,11 @@ static void event_handler(uint32_t opcode, uint32_t token,
 
 		break;
 	default:
-		break;
+		if (payload)
+			pr_info_ratelimited("q6asm evt opcode=0x%x token=0x%x p0=0x%x", opcode, token, ((u32 *)payload)[0]);
+		else
+			pr_info_ratelimited("q6asm evt opcode=0x%x token=0x%x", opcode, token);
+break;
 	}
 }
 
@@ -223,7 +227,7 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 
 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
 	/* rate and channels are sent to audio driver */
-	if (prtd->state == Q6ASM_STREAM_RUNNING) {
+	if (prtd->state == Q6ASM_STREAM_RUNNING || prtd->session_opened) {
 		/* clear the previous setup if any  */
 		ret = q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
 		if (ret < 0) {
@@ -241,6 +245,7 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 		q6routing_stream_close(soc_prtd->dai_link->id,
 					 substream->stream);
 		prtd->state = Q6ASM_STREAM_STOPPED;
+		prtd->session_opened = false;
 	}
 
 	ret = q6asm_map_memory_regions(substream->stream, prtd->audio_client,
@@ -269,6 +274,7 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 		goto open_err;
 	}
 
+	prtd->session_opened = true;
 	prtd->session_id = q6asm_get_session_id(prtd->audio_client);
 	ret = q6routing_stream_open(soc_prtd->dai_link->id, LEGACY_PCM_MODE,
 			      prtd->session_id, substream->stream);
@@ -294,16 +300,22 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 			q6asm_read(prtd->audio_client, prtd->stream_id);
 
 	}
-	if (ret < 0)
-		dev_info(dev, "%s: CMD Format block failed\n", __func__);
-	else
+	if (ret < 0) {
+		dev_err(dev, "%s: CMD Format block failed\n", __func__);
+		q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
+		q6asm_unmap_memory_regions(substream->stream, prtd->audio_client);
+		prtd->session_opened = false;
+	} else
 		prtd->state = Q6ASM_STREAM_RUNNING;
 
 	return ret;
 
 routing_err:
-	q6asm_cmd(prtd->audio_client, prtd->stream_id,  CMD_CLOSE);
 open_err:
+	/* VIBE FIX: always close the ADSP session on error - a leaked
+	 * session is rejected with error 9 on every later open until reboot. */
+	q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
+	prtd->session_opened = false;
 	q6asm_unmap_memory_regions(substream->stream, prtd->audio_client);
 
 	return ret;
@@ -462,7 +474,7 @@ static int q6asm_dai_close(struct snd_soc_component *component,
 	struct q6asm_dai_rtd *prtd = runtime->private_data;
 
 	if (prtd->audio_client) {
-		if (prtd->state == Q6ASM_STREAM_RUNNING) {
+		if (prtd->state == Q6ASM_STREAM_RUNNING || prtd->session_opened) {
 			q6asm_cmd(prtd->audio_client, prtd->stream_id,
 				  CMD_CLOSE);
 			q6asm_unmap_memory_regions(substream->stream,
@@ -677,7 +689,7 @@ static int q6asm_dai_compr_free(struct snd_soc_component *component,
 	struct snd_soc_pcm_runtime *rtd = stream->private_data;
 
 	if (prtd->audio_client) {
-		if (prtd->state == Q6ASM_STREAM_RUNNING) {
+		if (prtd->state == Q6ASM_STREAM_RUNNING || prtd->session_opened) {
 			q6asm_cmd(prtd->audio_client, prtd->stream_id,
 				  CMD_CLOSE);
 			if (prtd->next_track_stream_id) {
@@ -914,6 +926,7 @@ static int q6asm_dai_compr_set_params(struct snd_soc_component *component,
 		}
 	}
 
+	prtd->session_opened = true;
 	prtd->session_id = q6asm_get_session_id(prtd->audio_client);
 	ret = q6routing_stream_open(rtd->dai_link->id, LEGACY_PCM_MODE,
 			      prtd->session_id, dir);

@@ -18,6 +18,7 @@
 #include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
+#include <linux/fs.h>
 #include "q6asm.h"
 #include "q6core.h"
 #include "q6dsp-errno.h"
@@ -417,6 +418,73 @@ err:
 }
 EXPORT_SYMBOL_GPL(q6asm_unmap_memory_regions);
 
+void *q6asm_dbg_cal_va;
+u64 q6asm_dbg_cal_pa;
+u32 q6asm_dbg_cal_handle;
+EXPORT_SYMBOL_GPL(q6asm_dbg_cal_va);
+EXPORT_SYMBOL_GPL(q6asm_dbg_cal_pa);
+EXPORT_SYMBOL_GPL(q6asm_dbg_cal_handle);
+
+static int q6asm_dbg_cal_awaiting;
+
+static int q6asm_dbg_cal_map(struct audio_client *ac)
+{
+	struct avs_cmd_shared_mem_map_regions *cmd;
+	struct avs_shared_map_region_payload *mreg;
+	struct q6asm *a = dev_get_drvdata(ac->dev->parent);
+	struct apr_pkt *pkt;
+	int pkt_size = APR_HDR_SIZE + sizeof(*cmd) + sizeof(*mreg);
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	int rc;
+
+	if (!p)
+		return -ENOMEM;
+	q6asm_dbg_cal_va = alloc_pages_exact(65536, GFP_KERNEL | __GFP_ZERO);
+	if (!q6asm_dbg_cal_va)
+		return -ENOMEM;
+	q6asm_dbg_cal_pa = virt_to_phys(q6asm_dbg_cal_va);
+	pkt = p;
+	cmd = p + APR_HDR_SIZE;
+	mreg = p + APR_HDR_SIZE + sizeof(*cmd);
+	pkt->hdr.hdr_field = APR_SEQ_CMD_HDR_FIELD;
+	pkt->hdr.src_port = 0;
+	pkt->hdr.dest_port = 0;
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.token = ((ac->session << 8) | 0);
+	pkt->hdr.opcode = ASM_CMD_SHARED_MEM_MAP_REGIONS;
+	cmd->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
+	cmd->num_regions = 1;
+	cmd->property_flag = 0x00;
+	mreg->shm_addr_lsw = lower_32_bits(q6asm_dbg_cal_pa);
+	mreg->shm_addr_msw = upper_32_bits(q6asm_dbg_cal_pa);
+	mreg->mem_size_bytes = 65536;
+	q6asm_dbg_cal_awaiting = 1;
+	rc = q6asm_apr_send_session_pkt(a, ac, pkt,
+							ASM_CMDRSP_SHARED_MEM_MAP_REGIONS);
+	dev_dbg(a->dev, "DBG asm cal map pa=0x%llx rc=%d handle=0x%x\n",
+		 	(unsigned long long)q6asm_dbg_cal_pa, rc, q6asm_dbg_cal_handle);
+	return rc;
+}
+
+static noinline void q6asm_dbg_cal_hook(struct audio_client *ac, int rc)
+{
+	struct file *f;
+
+	dev_dbg(ac->dev, "DBG asm hook rc=%d h=0x%x va=%p\n",
+		rc, READ_ONCE(q6asm_dbg_cal_handle),
+		READ_ONCE(q6asm_dbg_cal_va));
+	if (rc < 0 || READ_ONCE(q6asm_dbg_cal_handle))
+		return;
+	f = filp_open("/tmp/asm-cal-map", O_RDONLY, 0);
+	if (IS_ERR(f)) {
+		dev_dbg(ac->dev, "DBG asm hook filp err %ld\n",
+			PTR_ERR(f));
+		return;
+	}
+	filp_close(f, NULL);
+	q6asm_dbg_cal_map(ac);
+}
+
 static int __q6asm_memory_map_regions(struct audio_client *ac, int dir,
 				      size_t period_sz, unsigned int periods,
 				      bool is_contiguous)
@@ -472,6 +540,8 @@ static int __q6asm_memory_map_regions(struct audio_client *ac, int dir,
 		mregions->shm_addr_lsw = lower_32_bits(ab->phys);
 		mregions->shm_addr_msw = upper_32_bits(ab->phys);
 		mregions->mem_size_bytes = buf_sz;
+		dev_dbg(a->dev, "DBG q6asm map pa=0x%llx sz=%u\n",
+			(unsigned long long)ab->phys, buf_sz);
 		++mregions;
 	}
 	spin_unlock_irqrestore(&ac->lock, flags);
@@ -533,6 +603,7 @@ int q6asm_map_memory_regions(unsigned int dir, struct audio_client *ac,
 		dev_err(ac->dev, "Memory_map_regions failed\n");
 		q6asm_audio_client_free_buf(ac, &ac->port[dir]);
 	}
+	q6asm_dbg_cal_hook(ac, rc);
 
 	return rc;
 }
@@ -613,6 +684,12 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 		return 0;
 
 	result = data->payload;
+	if (result)
+		dev_dbg(ac->dev, "DBG asm rx sid=%d op=0x%08x r1=0x%08x r2=0x%08x\n",
+			 session_id, hdr->opcode, result->opcode, result->status);
+	else
+		dev_dbg(ac->dev, "DBG asm rx sid=%d op=0x%08x nopayload\n",
+			 session_id, hdr->opcode);
 
 	switch (hdr->opcode) {
 	case APR_BASIC_RSP_RESULT:
@@ -655,6 +732,8 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 		case ASM_DATA_CMD_EOS:
 		case ASM_DATA_CMD_READ_V2:
 		case ASM_DATA_CMD_WRITE_V2:
+		if (result->status != 0)
+			dev_dbg(ac->dev, "q6asm data rsp cmd=0x%x status=0x%x\n", result->opcode, result->status);
 			/* response as result of close stream */
 			goto done;
 		default:
@@ -787,7 +866,12 @@ static int q6asm_srvc_callback(struct apr_device *adev,
 	case ASM_CMDRSP_SHARED_MEM_MAP_REGIONS:
 		ac->result.status = 0;
 		ac->result.opcode = hdr->opcode;
-		port->mem_map_handle = result->opcode;
+		if (q6asm_dbg_cal_awaiting) {
+			q6asm_dbg_cal_handle = result->opcode;
+			q6asm_dbg_cal_awaiting = 0;
+		} else {
+			port->mem_map_handle = result->opcode;
+		}
 		wake_up(&a->mem_wait);
 		break;
 	case ASM_CMD_SHARED_MEM_UNMAP_REGIONS:

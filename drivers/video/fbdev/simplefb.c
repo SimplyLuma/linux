@@ -686,7 +686,14 @@ static struct platform_driver simplefb_driver = {
 	.remove = simplefb_remove,
 };
 
-module_platform_driver(simplefb_driver);
+/* Built-in, postcore (not module_platform_driver): same probe-order
+ * requirement as simpledrm - beat the last icc consumer probe so the
+ * splash scanout is not starved by sync_state (sm7125). */
+static int __init simplefb_init(void)
+{
+	return platform_driver_register(&simplefb_driver);
+}
+postcore_initcall(simplefb_init);
 
 MODULE_AUTHOR("Stephen Warren <swarren@wwwdotorg.org>");
 MODULE_DESCRIPTION("Simple framebuffer driver");

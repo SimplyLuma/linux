@@ -75,11 +75,28 @@ static const struct q6dsp_clk_init q6afe_clks[] = {
 	Q6AFE_CLK(LPASS_CLK_ID_WSA_CORE_MCLK),
 	Q6AFE_CLK(LPASS_CLK_ID_WSA_CORE_NPL_MCLK),
 	Q6AFE_CLK(LPASS_CLK_ID_VA_CORE_MCLK),
-	Q6AFE_CLK(LPASS_CLK_ID_TX_CORE_MCLK),
-	Q6AFE_CLK(LPASS_CLK_ID_TX_CORE_NPL_MCLK),
+	/* reatoll port: the deployed DTB still requests the mainline ids 57/58
+	 * for the rxmacro mclk/npl (sc7180.dtsi heritage). The stock Android
+	 * ADSP implements the techpack id space instead: the vendor atoll audio
+	 * overlay defines rx_core_clk = 0x30E and rx_npl_clk = 0x30F, both at
+	 * 22579200 Hz. Remap 57/58 to the techpack ids until the DTB is rebuilt
+	 * with the correct ids. */
+	{ .clk_id = LPASS_CLK_ID_TX_CORE_MCLK, .q6dsp_clk_id = 0x30E,
+	  .name = "LPASS_CLK_ID_TX_CORE_MCLK_TP_RX_REMAP", .rate = 22579200, },
+	{ .clk_id = LPASS_CLK_ID_TX_CORE_NPL_MCLK, .q6dsp_clk_id = 0x30F,
+	  .name = "LPASS_CLK_ID_TX_CORE_NPL_MCLK_TP_RX_REMAP", .rate = 22579200, },
+	{ .clk_id = 0x30E, .q6dsp_clk_id = 0x30E, .name = "LPASS_CLK_ID_TP_RX_CORE_MCLK", .rate = 22579200, },
 	Q6AFE_CLK(LPASS_CLK_ID_RX_CORE_MCLK),
 	Q6AFE_CLK(LPASS_CLK_ID_RX_CORE_NPL_MCLK),
 	Q6AFE_CLK(LPASS_CLK_ID_VA_CORE_2X_MCLK),
+	/* atoll (SM7125) stock ADSP firmware uses the techpack LPASS clk id
+	 * space (qcom,codec-lpass-clk-id in the vendor tree). Expose those
+	 * ids so DTBs can request them directly via q6afecc. */
+	{ .clk_id = 0x30B, .q6dsp_clk_id = 0x30B, .name = "LPASS_CLK_ID_TP_VA_CORE_MCLK", .rate = 19200000, },
+	{ .clk_id = 0x310, .q6dsp_clk_id = 0x310, .name = "LPASS_CLK_ID_TP_VA_CORE_NPL_MCLK", .rate = 19200000, },
+	{ .clk_id = 0x30C, .q6dsp_clk_id = 0x30C, .name = "LPASS_CLK_ID_TP_TX_CORE_MCLK", .rate = 19200000, },
+	{ .clk_id = 0x30D, .q6dsp_clk_id = 0x30D, .name = "LPASS_CLK_ID_TP_TX_CORE_NPL_MCLK", .rate = 19200000, },
+	{ .clk_id = 0x30F, .q6dsp_clk_id = 0x30F, .name = "LPASS_CLK_ID_TP_RX_CORE_NPL_MCLK", .rate = 22579200, },
 	Q6DSP_VOTE_CLK(LPASS_HW_AVTIMER_VOTE,
 		       Q6AFE_LPASS_CORE_AVTIMER_BLOCK,
 		       "LPASS_AVTIMER_MACRO"),

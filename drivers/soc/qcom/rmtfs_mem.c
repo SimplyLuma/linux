@@ -19,6 +19,7 @@
 #define QCOM_RMTFS_MEM_DEV_MAX	(MINORMASK + 1)
 #define NUM_MAX_VMIDS		2
 
+
 static dev_t qcom_rmtfs_mem_major;
 
 struct qcom_rmtfs_mem {

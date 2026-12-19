@@ -666,6 +666,7 @@ struct rx_macro {
 	struct clk *dcodec;
 	struct clk *fsgen;
 	struct clk_hw hw;
+	bool clk_failed;
 };
 #define to_rx_macro(_hw) container_of(_hw, struct rx_macro, hw)
 
@@ -3971,6 +3972,14 @@ static int rx_macro_runtime_suspend(struct device *dev)
 	struct rx_macro *rx = dev_get_drvdata(dev);
 
 	regcache_cache_only(rx->regmap, true);
+	pr_info_ratelimited("rxm susp: clk_failed=%d\n", rx->clk_failed);
+
+	if (rx->clk_failed) {
+		/* clocks were never enabled, do not latch runtime_error */
+		rx->clk_failed = false;
+		return 0;
+	}
+
 	regcache_mark_dirty(rx->regmap);
 
 	clk_disable_unprepare(rx->fsgen);
@@ -3987,8 +3996,8 @@ static int rx_macro_runtime_resume(struct device *dev)
 
 	ret = clk_prepare_enable(rx->mclk);
 	if (ret) {
-		dev_err(dev, "unable to prepare mclk\n");
-		return ret;
+		pr_info_ratelimited("rxm res: pmclk FAIL=%d\n", ret);
+		goto err_stay_cache_only;
 	}
 
 	ret = clk_prepare_enable(rx->npl);
@@ -4002,16 +4011,37 @@ static int rx_macro_runtime_resume(struct device *dev)
 		dev_err(dev, "unable to prepare fsgen\n");
 		goto err_fsgen;
 	}
+
+	rx->clk_failed = false;
+
 	regcache_cache_only(rx->regmap, false);
-	regcache_sync(rx->regmap);
+	ret = regcache_sync(rx->regmap);
+	pr_info_ratelimited("rxm res: sync=%d\n", ret);
+	if (ret) {
+		regcache_cache_only(rx->regmap, true);
+		regcache_mark_dirty(rx->regmap);
+		clk_disable_unprepare(rx->fsgen);
+		clk_disable_unprepare(rx->npl);
+		clk_disable_unprepare(rx->mclk);
+		return ret;
+	}
 
 	return 0;
 err_fsgen:
 	clk_disable_unprepare(rx->npl);
 err_npl:
 	clk_disable_unprepare(rx->mclk);
-
-	return ret;
+err_stay_cache_only:
+	/*
+	 * The LPASS clocks need the ADSP. Returning the error would
+	 * latch runtime_error and break every consumer until reboot.
+	 * Stay cache-only and retry when the DSP is back.
+	 */
+	dev_err(dev, "clk prepare failed (%d), staying cache-only", ret);
+	regcache_cache_only(rx->regmap, true);
+	regcache_mark_dirty(rx->regmap);
+	rx->clk_failed = true;
+	return 0;
 }
 
 static const struct dev_pm_ops rx_macro_pm_ops = {
