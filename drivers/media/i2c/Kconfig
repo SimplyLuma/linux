@@ -814,6 +814,17 @@ config VIDEO_S5K3M5
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5k3m5.
 
+config VIDEO_S5K3M5SX
+	tristate "Samsung S5K3M5SX sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Samsung S5K3M5SX 13MP raw
+	  camera sensor variant used by the Realme 6 Pro. Its register settings,
+	  power supplies and link frequencies differ from the mainline S5K3M5.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3m5sx.
+
 config VIDEO_S5K5BAF
 	tristate "Samsung S5K5BAF sensor support"
 	help
