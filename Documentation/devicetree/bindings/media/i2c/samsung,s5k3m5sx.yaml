@@ -59,8 +59,6 @@ properties:
               - const: 2
               - const: 3
               - const: 4
-            minItems: 4
-            maxItems: 4
 
         required:
           - data-lanes
