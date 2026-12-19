@@ -4,6 +4,7 @@
  *
  * Register settings and gain steps from Rockchip's gc2375h driver
  * (Copyright (C) 2020 Rockchip Electronics Co., Ltd., GPL-2.0).
+ * Source: https://github.com/rockchip-linux/kernel/blob/77168c8d5ab82399f65a80e9f807b50ba37cf483/drivers/media/i2c/gc2375h.c
  */
 
 #include <linux/clk.h>
@@ -52,7 +53,6 @@
 static const char * const gc2375h_supply_names[] = {
 	"dovdd",
 	"avdd",
-	"dvdd",
 };
 
 static const s64 gc2375h_link_freqs[] = {
@@ -187,6 +187,7 @@ struct gc2375h {
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *powerdown_gpio;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(gc2375h_supply_names)];
+	struct regulator *dvdd;
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
@@ -474,11 +475,15 @@ static int gc2375h_power_on(struct device *dev)
 	if (ret)
 		return ret;
 
-	ret = clk_prepare_enable(sensor->clk);
-	if (ret) {
-		regulator_bulk_disable(ARRAY_SIZE(sensor->supplies), sensor->supplies);
-		return ret;
+	if (sensor->dvdd) {
+		ret = regulator_enable(sensor->dvdd);
+		if (ret)
+			goto disable_supplies;
 	}
+
+	ret = clk_prepare_enable(sensor->clk);
+	if (ret)
+		goto disable_dvdd;
 
 	usleep_range(1000, 2000);
 	gpiod_set_value_cansleep(sensor->powerdown_gpio, 0);
@@ -488,6 +493,13 @@ static int gc2375h_power_on(struct device *dev)
 	usleep_range(1000, 2000);
 
 	return 0;
+
+disable_dvdd:
+	if (sensor->dvdd)
+		regulator_disable(sensor->dvdd);
+disable_supplies:
+	regulator_bulk_disable(ARRAY_SIZE(sensor->supplies), sensor->supplies);
+	return ret;
 }
 
 static int gc2375h_power_off(struct device *dev)
@@ -498,6 +510,8 @@ static int gc2375h_power_off(struct device *dev)
 	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
 	gpiod_set_value_cansleep(sensor->powerdown_gpio, 1);
 	clk_disable_unprepare(sensor->clk);
+	if (sensor->dvdd)
+		regulator_disable(sensor->dvdd);
 	regulator_bulk_disable(ARRAY_SIZE(sensor->supplies), sensor->supplies);
 
 	return 0;
@@ -564,6 +578,14 @@ static int gc2375h_probe(struct i2c_client *client)
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(sensor->supplies), sensor->supplies);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get regulators\n");
+
+	sensor->dvdd = devm_regulator_get_optional(dev, "dvdd");
+	if (IS_ERR(sensor->dvdd)) {
+		ret = PTR_ERR(sensor->dvdd);
+		if (ret != -ENODEV)
+			return dev_err_probe(dev, ret, "failed to get dvdd regulator\n");
+		sensor->dvdd = NULL;
+	}
 
 	sensor->regmap = devm_cci_regmap_init_i2c(client, 8);
 	if (IS_ERR(sensor->regmap))
