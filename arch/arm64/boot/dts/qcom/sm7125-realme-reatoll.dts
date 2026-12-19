@@ -2,12 +2,10 @@
 /*
  * Realme 6 Pro (RMX2061, "reatoll")
  *
- * Working: bootloader framebuffer, UFS, USB peripheral, keys, SD card,
- * ramoops, fuel gauge, vibrator, touchscreen, WLED backlight and GPU.
- * The panel is a NT36672C (JDI) on DSI C-PHY (three trios).
- * The camera subsystem (CAMSS/CCI) and the CDSP remoteproc depend on
- * nodes the sm7125 device patch series adds to the base dtsi; they are
- * left out of this DT until that series is ported.
+ * Hardware description for the native NT36672C JDI DSI C-PHY panel,
+ * UFS, USB peripheral, keys, SD card, fuel gauge, vibrator, touchscreen,
+ * WLED backlight, GPU, cameras, CDSP/fastrpc and GPI DMA.
+ * The bootloader framebuffer is enabled for native-driver handoff.
  */
 
 /dts-v1/;
@@ -21,6 +19,7 @@
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include <dt-bindings/sound/qcom,q6voice.h>
 #include "sm7125.dtsi"
 #include "pm6150.dtsi"
@@ -63,7 +62,7 @@
 		#size-cells = <2>;
 		ranges;
 
-		/* Kept disabled: the native MDSS/DSI panel drives the display. */
+		/* Early bootloader scanout; the native MDSS/DSI driver takes over. */
 		framebuffer0: framebuffer@9c000000 {
 			compatible = "simple-framebuffer";
 			reg = <0x0 0x9c000000 0x0 (1080 * 2400 * 4)>;
@@ -75,7 +74,7 @@
 			/* Keep the bootloader's scanout fed once mmss_noc syncs its state. */
 			interconnects = <&mmss_noc MASTER_MDP0 QCOM_ICC_TAG_ALWAYS
 					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
-			status = "disabled";
+			status = "okay";
 		};
 	};
 
@@ -559,6 +558,315 @@
 	};
 };
 
+/* Six cameras share four CSIPHY ports; two pairs use MIPI switches. */
+&camss {
+	vdda-phy-supply = <&vreg_l4a_0p88>;
+	vdda-pll-supply = <&vreg_l3c_1p23>;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Main camera: three C-PHY trios */
+		port@0 {
+			reg = <0>;
+
+			csiphy0_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&cam_s5kgw1_ep>;
+			};
+		};
+
+		/* The rear and front ultrawide cameras share CSIPHY1, one at a time */
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			csiphy1_ep: endpoint@0 {
+				reg = <0>;
+				data-lanes = <0 1>;
+				remote-endpoint = <&cam_hi846_ep>;
+			};
+
+			csiphy1_front_ep: endpoint@1 {
+				reg = <1>;
+				data-lanes = <0 1>;
+				remote-endpoint = <&cam_gc8054_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_imx471_ep>;
+			};
+		};
+
+		/* The macro and telephoto cameras share CSIPHY3, one at a time */
+		port@3 {
+			reg = <3>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			csiphy3_ep: endpoint@0 {
+				reg = <0>;
+				data-lanes = <0>;
+				remote-endpoint = <&cam_gc2375h_ep>;
+			};
+
+			csiphy3_tele_ep: endpoint@1 {
+				reg = <1>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_s5k3m5sx_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	status = "okay";
+
+	/* Rear main focus actuator, CCI master 0 */
+	actuator_rear: actuator@c {
+		compatible = "rohm,bu64253gwz";
+		reg = <0x0c>;
+		status = "okay";
+
+		vio-supply = <&vreg_l5p_1p8>;
+		vdd-supply = <&vreg_l6p_2p8>;
+	};
+
+	/* Rear main camera */
+	camera@2d {
+		compatible = "samsung,s5kgw1";
+		reg = <0x2d>;
+
+		lens-focus = <&actuator_rear>;
+
+		vio-supply = <&vreg_l5p_1p8>;
+		vana-supply = <&vreg_l3p_2p8>;
+		vdig-supply = <&vreg_l1p_1p05>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_s5kgw1_default>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_s5kgw1_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <498251250 460845000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+
+	/* Front ultrawide camera */
+	camera@10 {
+		compatible = "galaxycore,gc8054";
+		reg = <0x10>;
+
+		vio-supply = <&vreg_l5p_1p8>;
+		vana-supply = <&vreg_l7p_2p8>;
+		vdig-supply = <&vreg_l2p_1p2>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 32 GPIO_ACTIVE_LOW>;
+		/*
+		 * Physical GPIO67 high routes CSIPHY1 to this sensor. Deasserting
+		 * this active-low power-down drives it high during sensor power-on.
+		 */
+		powerdown-gpios = <&tlmm 67 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_gc8054_default>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			cam_gc8054_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <662500000 175200000>;
+				remote-endpoint = <&csiphy1_front_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	status = "okay";
+
+	/* Rear auxiliary focus actuator, CCI master 1 */
+	actuator_rear_aux1: actuator@c {
+		compatible = "rohm,bu64253gwz";
+		reg = <0x0c>;
+		status = "okay";
+
+		vio-supply = <&vreg_l5p_1p8>;
+		vdd-supply = <&vreg_l6p_2p8>;
+	};
+
+	/* Front camera; EEPROMs at 0x50 and 0x54 */
+	camera@10 {
+		compatible = "sony,imx471";
+		reg = <0x10>;
+		status = "okay";
+
+		vio-supply = <&vreg_l5p_1p8>;
+		vana-supply = <&vreg_l4p_2p8>;
+		vdig-supply = <&vreg_l1p_1p05>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_imx471_default>;
+
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			cam_imx471_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <200000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+
+	/* Rear telephoto camera */
+	camera@2d {
+		compatible = "samsung,s5k3m5sx";
+		reg = <0x2d>;
+		status = "okay";
+
+		lens-focus = <&actuator_rear_aux1>;
+
+		vio-supply = <&vreg_l5p_1p8>;
+		vana-supply = <&vreg_l4p_2p8>;
+		vdig-supply = <&vreg_l2p_1p2>;
+
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_s5k3m5sx_default>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_s5k3m5sx_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <396000000 720000000>;
+				remote-endpoint = <&csiphy3_tele_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	status = "okay";
+
+	/*
+	 * Rear ultrawide; shares MCLK3 with the GC2375H and CSIPHY1 with
+	 * the GC8054. The board uses 24 MHz MCLK; the HI846 driver warns
+	 * when the rate is not 25 MHz but does not reject probe for that.
+	 */
+	camera@22 {
+		compatible = "hynix,hi846";
+		reg = <0x22>;
+
+		vddio-supply = <&vreg_l5p_1p8>;
+		vdda-supply = <&vreg_l4p_2p8>;
+		vddd-supply = <&vreg_l2p_1p2>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 5 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_hi846_default>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_hi846_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <80000000 200000000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+
+	/* Rear macro camera; shares MCLK3 with the HI846 and CSIPHY3 with the SX. */
+	camera@17 {
+		compatible = "galaxycore,gc2375h";
+		reg = <0x17>;
+
+		dovdd-supply = <&vreg_l5p_1p8>;
+		avdd-supply = <&vreg_l4p_2p8>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		/* GPIO107 reset is active-low; GPIO24 power-down is active-high. */
+		reset-gpios = <&tlmm 107 GPIO_ACTIVE_LOW>;
+		powerdown-gpios = <&tlmm 24 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_gc2375h_default>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_gc2375h_ep: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <338000000>;
+				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+};
+
+&gpi_dma0 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
 &dispcc {
 	status = "okay";
 };
@@ -573,6 +881,48 @@
 	zap-shader {
 		memory-region = <&gpu_mem>;
 		firmware-name = "a615_zap.mbn";
+	};
+};
+
+/*
+ * Average bandwidth votes for this board's A618 configuration.
+ * These are the documented peak/4 heuristic, not a generic SoC table.
+ */
+&gpu_opp_table {
+	opp-825000000 {
+		opp-avg-kBps = <2133000>;
+	};
+
+	opp-800000000 {
+		opp-avg-kBps = <2133000>;
+	};
+
+	opp-750000000 {
+		opp-avg-kBps = <1804000>;
+	};
+
+	opp-650000000 {
+		opp-avg-kBps = <1804000>;
+	};
+
+	opp-565000000 {
+		opp-avg-kBps = <1353000>;
+	};
+
+	opp-430000000 {
+		opp-avg-kBps = <1353000>;
+	};
+
+	opp-355000000 {
+		opp-avg-kBps = <768000>;
+	};
+
+	opp-267000000 {
+		opp-avg-kBps = <768000>;
+	};
+
+	opp-180000000 {
+		opp-avg-kBps = <451000>;
 	};
 };
 
@@ -639,6 +989,13 @@
 				regulator-max-microvolt = <1800000>;
 			};
 
+			/* 2.8 V for the rear BU64253 focus actuators */
+			vreg_l6p_2p8: ldo6 {
+				regulator-name = "vreg_l6p";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
 			vreg_l7p_2p8: ldo7 {
 				regulator-name = "vreg_l7p";
 				regulator-min-microvolt = <2800000>;
@@ -660,10 +1017,11 @@
 };
 
 /*
- * Native display: NT36672C JDI panel over DSI C-PHY (three trios). The
- * bootloader's splash framebuffer is disabled (framebuffer0 above).
+ * Native display: NT36672C JDI panel over DSI C-PHY (three trios).
+ * framebuffer0 above preserves the bootloader's early scanout.
  */
 &mdss {
+	resets = <&dispcc DISP_CC_MDSS_CORE_BCR>;
 	status = "okay";
 };
 
@@ -774,9 +1132,20 @@
 	};
 };
 
+/* Do not auto-boot the ADSP at kernel init: the DSP opens the apr_audio_svc
+ * glink channel immediately after handover, racing the kernel-side edge/apr
+ * listener attach; if the DSP loses the race it never retries and audio stays
+ * dead (M2 flake). Started instead by luma-adsp-start.service in sysinit.
+ */
 &remoteproc_adsp {
 	memory-region = <&adsp_mem>;
 	firmware-name = "adsp.mbn";
+	qcom,no-auto-boot;
+	status = "okay";
+};
+
+&remoteproc_cdsp {
+	firmware-name = "cdsp.mbn";
 	status = "okay";
 };
 
@@ -818,6 +1187,11 @@
 	status = "okay";
 };
 
+&vamacro {
+	qcom,dmic-sample-rate = <2400000>;
+	status = "okay";
+};
+
 &swr1 {
 	status = "okay";
 
@@ -855,7 +1229,13 @@
 		"AMIC2", "MIC BIAS2",
 		"AMIC3", "MIC BIAS3",
 		"TX SWR_ADC0", "ADC1_OUTPUT",
-		"TX SWR_ADC1", "ADC2_OUTPUT";
+		"TX SWR_ADC1", "ADC2_OUTPUT",
+		"TX SWR_DMIC0", "DMIC1_OUTPUT",
+		"TX SWR_DMIC1", "DMIC2_OUTPUT",
+		"VA DMIC0", "VA MIC BIAS1",
+		"VA DMIC1", "VA MIC BIAS1",
+		"VA DMIC2", "VA MIC BIAS3",
+		"VA DMIC3", "VA MIC BIAS3";
 
 	mm1-dai-link {
 		link-name = "MultiMedia1";
@@ -910,6 +1290,22 @@
 
 		platform {
 			sound-dai = <&q6routing>;
+		};
+	};
+
+	va-dai-link {
+		link-name = "VA Capture";
+
+		cpu {
+			sound-dai = <&q6afedai VA_CODEC_DMA_TX_0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&vamacro 0>;
 		};
 	};
 
@@ -1008,6 +1404,93 @@
 		function = "gpio";
 		drive-strength = <8>;
 		bias-disable;
+	};
+
+	cam_imx471_default: cam-imx471-default-state {
+		rst-pins {
+			pins = "gpio29";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		mclk1-pins {
+			pins = "gpio14";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_s5kgw1_default: cam-s5kgw1-default-state {
+		rst-pins {
+			pins = "gpio21";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		mclk0-pins {
+			pins = "gpio13";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_gc8054_default: cam-gc8054-default-state {
+		ctrl-pins {
+			pins = "gpio32", "gpio67";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		mclk2-pins {
+			pins = "gpio15";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_gc2375h_default: cam-gc2375h-default-state {
+		pins = "gpio24", "gpio107";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_s5k3m5sx_default: cam-s5k3m5sx-default-state {
+		rst-pins {
+			pins = "gpio22";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		mclk4-pins {
+			pins = "gpio23";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_hi846_default: cam-hi846-default-state {
+		rst-pins {
+			pins = "gpio5";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		mclk3-pins {
+			pins = "gpio16";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 
 	pm8008_default: pm8008-default-state {
@@ -1253,13 +1736,4 @@
 
 		monitored-battery = <&battery>;
 	};
-};
-
-/* Do not auto-boot the ADSP at kernel init: the DSP opens the apr_audio_svc
- * glink channel immediately after handover, racing the kernel-side edge/apr
- * listener attach; if the DSP loses the race it never retries and audio stays
- * dead (M2 flake). Started instead by luma-adsp-start.service in sysinit.
- */
-&remoteproc_adsp {
-	qcom,no-auto-boot;
 };
