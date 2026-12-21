@@ -1376,7 +1376,7 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
 		battmgr->error = 0;
 		break;
 	default:
-		dev_warn(battmgr->dev, "unknown message %#x\n", opcode);
+		dev_warn_once(battmgr->dev, "unknown message %#x\n", opcode);
 		break;
 	}
 
@@ -1403,17 +1403,17 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		property = le32_to_cpu(resp->intval.property);
 		if (property == BATT_MODEL_NAME) {
 			if (payload_len != sizeof(resp->strval)) {
-				dev_warn(battmgr->dev,
-					 "invalid payload length for BATT_MODEL_NAME request: %zd\n",
-					 payload_len);
+				dev_dbg(battmgr->dev,
+					"invalid payload length for BATT_MODEL_NAME request: %zd\n",
+					payload_len);
 				battmgr->error = -ENODATA;
 				return;
 			}
 		} else {
 			if (payload_len != sizeof(resp->intval)) {
-				dev_warn(battmgr->dev,
-					 "invalid payload length for %#x request: %zd\n",
-					 property, payload_len);
+				dev_dbg(battmgr->dev,
+					"invalid payload length for %#x request: %zd\n",
+					property, payload_len);
 				battmgr->error = -ENODATA;
 				return;
 			}
@@ -1580,7 +1580,7 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		battmgr->error = 0;
 		break;
 	default:
-		dev_warn(battmgr->dev, "unknown message %#x\n", opcode);
+		dev_warn_once(battmgr->dev, "unknown message %#x\n", opcode);
 		break;
 	}
 
