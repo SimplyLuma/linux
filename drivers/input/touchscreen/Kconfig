@@ -1414,4 +1414,14 @@ config TOUCHSCREEN_HIMAX_HX83112B
 	  To compile this driver as a module, choose M here: the
 	  module will be called himax_hx83112b.
 
+config TOUCHSCREEN_SYNAPTICS_TCM_SPI
+	tristate "Synaptics TouchComm (TCM v1) SPI touchscreen"
+	depends on SPI
+	help
+	  Say Y here to enable support for Synaptics TouchComm (TCM v1)
+	  SPI touchscreens such as the S3910P used on Xiaomi 14 Ultra.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called synaptics_tcm_spi.
+
 endif
