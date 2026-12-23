@@ -792,6 +792,7 @@ static struct platform_driver mt6375_tcpc_driver = {
 	.driver = {
 		.name = "mt6375-tcpc",
 		.of_match_table = mt6375_tcpc_of_match,
+		.suppress_bind_attrs = true,
 	},
 	.probe = mt6375_tcpc_probe,
 };
