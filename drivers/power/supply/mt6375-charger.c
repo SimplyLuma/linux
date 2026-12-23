@@ -347,9 +347,31 @@ out_unlock:
 }
 
 struct mt6375_battery {
+	const struct fwnode_handle *charger;
 	int temp;
 	int count;
+	bool known;
 };
+
+/* Whether the firmware description names the charger as a source of psy. */
+static bool mt6375_chg_supplies(const struct fwnode_handle *charger,
+				struct power_supply *psy)
+{
+	struct fwnode_handle *supply;
+	unsigned int i;
+
+	if (!psy->dev.fwnode)
+		return false;
+
+	for (i = 0; ; i++) {
+		supply = fwnode_find_reference(psy->dev.fwnode, "power-supplies", i);
+		if (IS_ERR(supply))
+			return false;
+		fwnode_handle_put(supply);
+		if (supply == charger)
+			return true;
+	}
+}
 
 /* Always returns 0: any other value ends the walk over the power supplies. */
 static int mt6375_chg_battery_temp(struct power_supply *psy, void *data)
@@ -357,12 +379,13 @@ static int mt6375_chg_battery_temp(struct power_supply *psy, void *data)
 	struct mt6375_battery *battery = data;
 	union power_supply_propval val;
 
-	if (psy->desc->type != POWER_SUPPLY_TYPE_BATTERY)
+	if (psy->desc->type != POWER_SUPPLY_TYPE_BATTERY ||
+	    !mt6375_chg_supplies(battery->charger, psy))
 		return 0;
-	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val))
-		return 0;
-	battery->temp = val.intval;
 	battery->count++;
+	battery->known = !power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val);
+	if (battery->known)
+		battery->temp = val.intval;
 	return 0;
 }
 
@@ -410,7 +433,7 @@ static void mt6375_chg_temp_work(struct work_struct *work)
 {
 	struct mt6375_chg *chg = container_of(work, struct mt6375_chg,
 					      temp_work.work);
-	struct mt6375_battery battery = {};
+	struct mt6375_battery battery = { .charger = dev_fwnode(chg->dev) };
 	bool changed, cool, expired, known, valid;
 	unsigned long delay = MT6375_TEMP_POLL;
 	int temp, health, ret;
@@ -421,7 +444,7 @@ static void mt6375_chg_temp_work(struct work_struct *work)
 
 	/* With two batteries it is not clear which of them is charging. */
 	power_supply_for_each_psy(&battery, mt6375_chg_battery_temp);
-	known = battery.count == 1;
+	known = battery.count == 1 && battery.known;
 	temp = battery.temp;
 
 	mutex_lock(&chg->lock);
