@@ -847,6 +847,19 @@ static void mt6375_chg_stop(void *data)
 		dev_err(chg->dev, "failed to stop charging: %d\n", ret);
 }
 
+/* Without a port in the devicetree nothing would ever allow charging. */
+static bool mt6375_chg_has_port(struct device *dev)
+{
+	struct device_node *port;
+	bool available;
+
+	port = of_get_compatible_child(dev->parent->of_node, "mediatek,mt6375-tcpc");
+	available = of_device_is_available(port);
+	of_node_put(port);
+
+	return available;
+}
+
 static int mt6375_chg_probe(struct platform_device *pdev)
 {
 	struct power_supply_config cfg = {};
@@ -871,7 +884,7 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	chg->health = POWER_SUPPLY_HEALTH_GOOD;
 	chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	chg->boot_port = true;
-	chg->inhibited = true;
+	chg->inhibited = mt6375_chg_has_port(dev);
 	platform_set_drvdata(pdev, chg);
 
 	chg->regmap = dev_get_regmap(dev->parent, NULL);
@@ -888,6 +901,10 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	ret = devm_add_action_or_reset(dev, mt6375_chg_stop, chg);
 	if (ret)
 		return ret;
+	if (chg->inhibited)
+		dev_info(dev, "not charging until the Type-C port has read the connector temperature\n");
+	else
+		dev_warn(dev, "no Type-C port, the connector temperature is not watched\n");
 
 	cfg.drv_data = chg;
 	cfg.fwnode = dev_fwnode(dev);

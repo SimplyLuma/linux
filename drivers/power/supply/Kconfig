@@ -722,8 +722,9 @@ config CHARGER_MT6375
 	select LINEAR_RANGES
 	help
 	  Switching charger and BC1.2 port detection of the MediaTek MT6375.
-	  The battery is only charged while the Type-C port driver
-	  (TYPEC_TCPCI_MT6375) watches the temperature of the connector.
+	  If the devicetree has the Type-C port of the chip, the battery is
+	  only charged while its driver (TYPEC_TCPCI_MT6375) watches the
+	  temperature of the connector.
 
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6375-charger".
