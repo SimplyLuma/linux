@@ -27,6 +27,7 @@
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -38,6 +39,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/string.h>
+#include <linux/time64.h>
 #include <linux/timekeeping.h>
 #include <linux/usb/tcpci.h>
 #include <linux/usb/tcpm.h>
@@ -694,9 +696,12 @@ static int mt6375_tcpc_check_id(struct mt6375_tcpc *priv)
 	__le16 vid, pid;
 	int ret;
 
-	ret = regmap_raw_read(rm, TCPC_VENDOR_ID, &vid, sizeof(vid));
+	/* The battery is not charged without this driver, so do not give up early. */
+	read_poll_timeout(regmap_raw_read, ret, !ret, 100 * USEC_PER_MSEC,
+			  USEC_PER_SEC, false, rm, TCPC_VENDOR_ID, &vid, sizeof(vid));
 	if (!ret)
-		ret = regmap_raw_read(rm, TCPC_PRODUCT_ID, &pid, sizeof(pid));
+		read_poll_timeout(regmap_raw_read, ret, !ret, 100 * USEC_PER_MSEC,
+				  USEC_PER_SEC, false, rm, TCPC_PRODUCT_ID, &pid, sizeof(pid));
 	if (ret)
 		return dev_err_probe(priv->dev, ret, "failed to read IDs\n");
 

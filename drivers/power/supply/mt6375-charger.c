@@ -11,6 +11,7 @@
 #include <linux/bits.h>
 #include <linux/devm-helpers.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/linear_range.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -23,6 +24,7 @@
 #include <linux/regmap.h>
 #include <linux/suspend.h>
 #include <linux/string_choices.h>
+#include <linux/time64.h>
 #include <linux/workqueue.h>
 
 #define MT6375_REG_CHG_TOP1	0x20
@@ -895,8 +897,9 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = mt6375_chg_init(chg);
-	if (ret)
+	/* The boot loader left charging on, so one bus error must not end this. */
+	if (read_poll_timeout(mt6375_chg_init, ret, !ret, 100 * USEC_PER_MSEC,
+			      USEC_PER_SEC, false, chg))
 		return dev_err_probe(dev, ret, "failed to init charger\n");
 	ret = devm_add_action_or_reset(dev, mt6375_chg_stop, chg);
 	if (ret)
