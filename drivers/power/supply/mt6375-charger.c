@@ -835,6 +835,17 @@ static int mt6375_chg_suspend(struct device *dev)
 	return mt6375_chg_may_sleep(dev_get_drvdata(dev));
 }
 
+/* Runs once the works, which could turn charging on again, are gone. */
+static void mt6375_chg_stop(void *data)
+{
+	struct mt6375_chg *chg = data;
+	int ret;
+
+	ret = regmap_clear_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN);
+	if (ret)
+		dev_err(chg->dev, "failed to stop charging: %d\n", ret);
+}
+
 static int mt6375_chg_probe(struct platform_device *pdev)
 {
 	struct power_supply_config cfg = {};
@@ -872,6 +883,9 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	ret = mt6375_chg_init(chg);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to init charger\n");
+	ret = devm_add_action_or_reset(dev, mt6375_chg_stop, chg);
+	if (ret)
+		return ret;
 
 	cfg.drv_data = chg;
 	cfg.fwnode = dev_fwnode(dev);
