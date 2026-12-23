@@ -137,7 +137,7 @@ struct mt6375_chg {
 	unsigned int typec_ua;	/* what the Type-C port allows, 0 if unknown */
 	bool protection_ok;	/* OVP and watchdog are set as on stock */
 	bool faulted;		/* OVP or watchdog event: no charging until reboot */
-	bool inhibited;		/* the Type-C port has stopped charging */
+	bool inhibited;		/* the Type-C port has not allowed charging */
 	bool cool;
 	bool temp_valid;	/* a battery temperature allows full charging */
 	bool policy_retry;	/* the last temperature policy was not applied */
@@ -594,8 +594,9 @@ static const enum power_supply_property mt6375_chg_properties[] = {
 };
 
 /*
- * The Type-C port driver stops charging while the connector is too hot. The
- * temperature work turns it on again, after it has set all limits.
+ * Only the Type-C port driver can tell that the connector is not too hot, so
+ * nothing charges before it has said so. The temperature work turns charging on,
+ * after it has set all limits.
  */
 static int mt6375_chg_set_behaviour(struct mt6375_chg *chg, int behaviour)
 {
@@ -870,6 +871,7 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	chg->health = POWER_SUPPLY_HEALTH_GOOD;
 	chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	chg->boot_port = true;
+	chg->inhibited = true;
 	platform_set_drvdata(pdev, chg);
 
 	chg->regmap = dev_get_regmap(dev->parent, NULL);

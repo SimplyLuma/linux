@@ -401,10 +401,26 @@ static int mt6375_apply_limit(struct mt6375_tcpc *priv, unsigned int ua)
 }
 
 /*
- * Called with priv->lock held and with the result of reading MTST1. A connector
- * that cannot be read may be hot, but only a real overtemperature starts the
- * pause. Without charging the charger draws less, but the system still runs
- * from the source.
+ * The detector only reports while it is on. The setup may have failed before it
+ * was switched on, or the chip may have reset itself.
+ */
+static int mt6375_read_state(struct mt6375_tcpc *priv, unsigned int *st)
+{
+	struct regmap *rm = priv->tdata.regmap;
+	int ret;
+
+	ret = regmap_set_bits(rm, MT6375_REG_TYPECOTPCTRL, MT6375_TYPECOTP_FWEN);
+	if (ret)
+		return ret;
+
+	return regmap_read(rm, MT6375_REG_MTST1, st);
+}
+
+/*
+ * Called with priv->lock held and with the result of mt6375_read_state(). A
+ * connector that cannot be read may be hot, but only a real overtemperature
+ * starts the pause. Without charging the charger draws less, but the system
+ * still runs from the source.
  */
 static void mt6375_update_hot(struct mt6375_tcpc *priv, int err, unsigned int st)
 {
@@ -522,7 +538,7 @@ static void mt6375_monitor(struct work_struct *work)
 
 	dev_warn_ratelimited(priv->dev, "source changed, back to 500 mA\n");
 	priv->requested_ma = 0;
-	ret = regmap_read(rm, MT6375_REG_MTST1, &st);
+	ret = mt6375_read_state(priv, &st);
 	mt6375_update_hot(priv, ret, st);
 	mt6375_apply_limit(priv, 0);
 	tcpm_cc_change(tcpci_get_tcpm_port(priv->tcpci));
@@ -537,7 +553,7 @@ static int mt6375_refresh(struct mt6375_tcpc *priv)
 	int drained, ret;
 
 	drained = mt6375_drain(priv);
-	ret = regmap_read(rm, MT6375_REG_MTST1, &st);
+	ret = mt6375_read_state(priv, &st);
 	scoped_guard(mutex, &priv->lock)
 		mt6375_update_hot(priv, ret, st);
 	if (!ret)
@@ -565,14 +581,12 @@ static int mt6375_refresh(struct mt6375_tcpc *priv)
 /*
  * Look at the temperature every second for as long as the charger sees VBUS.
  * This must not depend on an interrupt, on the port manager having attached the
- * source, or on the state of the port. The detector is switched on again in case
- * the setup has failed or the chip has reset itself.
+ * source, or on the state of the port.
  */
 static void mt6375_watch_heat(struct work_struct *work)
 {
 	struct mt6375_tcpc *priv = container_of(to_delayed_work(work),
 						struct mt6375_tcpc, heat);
-	struct regmap *rm = priv->tdata.regmap;
 	bool was_hot, hot;
 	unsigned int st = 0;
 	int ret;
@@ -582,9 +596,7 @@ static void mt6375_watch_heat(struct work_struct *work)
 
 	scoped_guard(mutex, &priv->lock) {
 		was_hot = priv->hot > 0;
-		ret = regmap_set_bits(rm, MT6375_REG_TYPECOTPCTRL, MT6375_TYPECOTP_FWEN);
-		if (!ret)
-			ret = regmap_read(rm, MT6375_REG_MTST1, &st);
+		ret = mt6375_read_state(priv, &st);
 		mt6375_update_hot(priv, ret, st);
 		hot = priv->hot;
 	}
@@ -645,13 +657,22 @@ static void mt6375_stop_resample(void *data)
 	cancel_delayed_work_sync(&priv->resample);
 }
 
+/* Nothing looks at the temperature any more, so the battery must not charge. */
 static void mt6375_unregister_port(void *data)
 {
+	union power_supply_propval val = {
+		.intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE,
+	};
 	struct mt6375_tcpc *priv = data;
+	int ret;
 
 	mt6375_set_failed(priv);
 	cancel_delayed_work_sync(&priv->monitor);
 	mt6375_limit(priv, 0, 0);
+	ret = power_supply_set_property(priv->charger,
+					POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR, &val);
+	if (ret)
+		dev_err(priv->dev, "failed to stop charging: %d\n", ret);
 	tcpci_unregister_port(priv->tcpci);
 }
 
