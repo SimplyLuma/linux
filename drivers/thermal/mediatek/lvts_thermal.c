@@ -124,9 +124,6 @@
 #define LVTS_NUM_CAL_OFFSETS_MT7988	3
 #define LVTS_NUM_CAL_OFFSETS_MT8196	2
 
-static int golden_temp = LVTS_GOLDEN_TEMP_DEFAULT;
-static int golden_temp_offset;
-
 enum lvts_msr_mode {
 	LVTS_MSR_IMMEDIATE_MODE,
 	LVTS_MSR_FILTERED_MODE,
@@ -160,8 +157,8 @@ struct lvts_ctrl_data {
 struct lvts_sensor;
 
 struct lvts_platform_ops {
-	int (*lvts_raw_to_temp)(u32 raw_temp, int temp_factor);
-	u32 (*lvts_temp_to_raw)(int temperature, int temp_factor);
+	int (*lvts_raw_to_temp)(u32 raw_temp, int temp_factor, int golden_temp_offset);
+	u32 (*lvts_temp_to_raw)(int temperature, int temp_factor, int golden_temp_offset);
 	/* SoCs with a per-sensor conversion coefficient */
 	int (*lvts_sensor_coeff)(u32 calibration);
 	int (*lvts_sensor_raw_to_temp)(u32 raw_temp,
@@ -213,6 +210,7 @@ struct lvts_sensor {
 struct lvts_ctrl {
 	struct lvts_sensor sensors[LVTS_SENSOR_MAX];
 	const struct lvts_data *lvts_data;
+	int golden_temp_offset;
 	u32 calibration[LVTS_SENSOR_MAX];
 	u8 valid_sensor_mask;
 	int mode;
@@ -339,17 +337,23 @@ static inline int lvts_debugfs_init(struct device *dev,
 
 #endif
 
-static int lvts_raw_to_temp(u32 raw_temp, const struct lvts_data *lvts_data)
+static int lvts_raw_to_temp(u32 raw_temp, const struct lvts_ctrl *lvts_ctrl)
 {
-	return lvts_data->ops->lvts_raw_to_temp(raw_temp & 0xFFFF, lvts_data->temp_factor);
+	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
+
+	return lvts_data->ops->lvts_raw_to_temp(raw_temp & 0xFFFF, lvts_data->temp_factor,
+					       lvts_ctrl->golden_temp_offset);
 }
 
-static u32 lvts_temp_to_raw(int temperature, const struct lvts_data *lvts_data)
+static u32 lvts_temp_to_raw(int temperature, const struct lvts_ctrl *lvts_ctrl)
 {
-	return lvts_data->ops->lvts_temp_to_raw(temperature, lvts_data->temp_factor);
+	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
+
+	return lvts_data->ops->lvts_temp_to_raw(temperature, lvts_data->temp_factor,
+					       lvts_ctrl->golden_temp_offset);
 }
 
-static int lvts_raw_to_temp_mt7988(u32 raw_temp, int temp_factor)
+static int lvts_raw_to_temp_mt7988(u32 raw_temp, int temp_factor, int golden_temp_offset)
 {
 	int temperature;
 
@@ -359,7 +363,7 @@ static int lvts_raw_to_temp_mt7988(u32 raw_temp, int temp_factor)
 	return temperature;
 }
 
-static u32 lvts_temp_to_raw_mt7988(int temperature, int temp_factor)
+static u32 lvts_temp_to_raw_mt7988(int temperature, int temp_factor, int golden_temp_offset)
 {
 	u32 raw_temp = ((s64)(golden_temp_offset - temperature)) << 14;
 
@@ -368,7 +372,7 @@ static u32 lvts_temp_to_raw_mt7988(int temperature, int temp_factor)
 	return raw_temp;
 }
 
-static u32 lvts_temp_to_raw_mt8196(int temperature, int temp_factor)
+static u32 lvts_temp_to_raw_mt8196(int temperature, int temp_factor, int golden_temp_offset)
 {
 	u32 raw_temp;
 
@@ -483,7 +487,7 @@ static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
 		return 0;
 	}
 
-	*temp = lvts_raw_to_temp(value, lvts_data);
+	*temp = lvts_raw_to_temp(value, lvts_ctrl);
 
 	return 0;
 }
@@ -550,11 +554,10 @@ static int lvts_set_trips(struct thermal_zone_device *tz, int low, int high)
 	struct lvts_sensor *lvts_sensor = thermal_zone_device_priv(tz);
 	struct lvts_ctrl *lvts_ctrl = container_of(lvts_sensor, struct lvts_ctrl,
 						   sensors[lvts_sensor->id]);
-	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
 	void __iomem *base = lvts_sensor->base;
 	u32 raw_low = lvts_temp_to_raw(low != -INT_MAX ? low : LVTS_MINIMUM_THRESHOLD,
-				       lvts_data);
-	u32 raw_high = lvts_temp_to_raw(high, lvts_data);
+				       lvts_ctrl);
+	u32 raw_high = lvts_temp_to_raw(high, lvts_ctrl);
 	bool should_update_thresh;
 
 	lvts_sensor->low_thresh = low;
@@ -1039,6 +1042,7 @@ static int lvts_calibration_read(struct device *dev, struct lvts_domain *lvts_td
 static int lvts_golden_temp_init(struct device *dev, u8 *calib,
 				 const struct lvts_data *lvts_data)
 {
+	int golden_temp = LVTS_GOLDEN_TEMP_DEFAULT;
 	u32 gt = 0;
 
 	/*
@@ -1055,12 +1059,10 @@ static int lvts_golden_temp_init(struct device *dev, u8 *calib,
 	else if (lvts_data->def_golden_temp)
 		golden_temp = lvts_data->def_golden_temp;
 
-	golden_temp_offset = golden_temp * 500 + lvts_data->temp_offset;
-
 	dev_info(dev, "%sgolden temp=%d\n",
 		 gt ? "" : calib ? "fake " : "default ", golden_temp);
 
-	return 0;
+	return golden_temp * 500 + lvts_data->temp_offset;
 }
 
 static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
@@ -1068,6 +1070,7 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
 {
 	size_t size = sizeof(*lvts_td->lvts_ctrl) * lvts_data->num_lvts_ctrl;
 	struct lvts_ctrl *lvts_ctrl;
+	int golden_temp_offset;
 	int i, ret;
 
 	/*
@@ -1077,9 +1080,7 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
 	if (ret)
 		return ret;
 
-	ret = lvts_golden_temp_init(dev, lvts_td->calib, lvts_data);
-	if (ret)
-		return ret;
+	golden_temp_offset = lvts_golden_temp_init(dev, lvts_td->calib, lvts_data);
 
 	lvts_ctrl = devm_kzalloc(dev, size, GFP_KERNEL);
 	if (!lvts_ctrl)
@@ -1089,6 +1090,7 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
 
 		lvts_ctrl[i].base = lvts_td->base + lvts_data->lvts_ctrl[i].offset;
 		lvts_ctrl[i].lvts_data = lvts_data;
+		lvts_ctrl[i].golden_temp_offset = golden_temp_offset;
 
 		ret = lvts_sensor_init(dev, &lvts_ctrl[i],
 				       &lvts_data->lvts_ctrl[i]);
@@ -1464,7 +1466,7 @@ static int lvts_ctrl_start(struct device *dev, struct lvts_ctrl *lvts_ctrl)
 
 	/* The firmware already enabled the sensing points it uses */
 	if (lvts_ctrl->lvts_data->fw_configured)
-		return 0;
+		return !!sensor_map;
 
 	/*
 	 * The initialization of the thermal zones give us
@@ -1565,7 +1567,7 @@ static void lvts_ctrl_fw_init(struct device *dev, struct lvts_ctrl *lvts_ctrl,
 				 lvts_sensor->dt_id, edata, calib);
 
 		lvts_sensor->coeff = lvts_data->ops->lvts_sensor_coeff(edata);
-		lvts_sensor->temp_offset = golden_temp_offset - lvts_sensor->coeff;
+		lvts_sensor->temp_offset = lvts_ctrl->golden_temp_offset - lvts_sensor->coeff;
 	}
 }
 
@@ -1596,6 +1598,7 @@ static int lvts_ctrl_fw_reset_temp(struct lvts_ctrl *lvts_ctrl)
 static int lvts_domain_init_fw(struct device *dev, struct lvts_domain *lvts_td)
 {
 	int i, ret, temp, reset_temp = INT_MAX;
+	bool has_zone = false;
 
 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
 		struct lvts_ctrl *lvts_ctrl = &lvts_td->lvts_ctrl[i];
@@ -1608,9 +1611,13 @@ static int lvts_domain_init_fw(struct device *dev, struct lvts_domain *lvts_td)
 		reset_temp = min(reset_temp, temp);
 
 		ret = lvts_ctrl_start(dev, lvts_ctrl);
-		if (ret)
+		if (ret < 0)
 			return ret;
+		has_zone |= ret > 0;
 	}
+
+	if (!has_zone)
+		return -ENODEV;
 
 	if (reset_temp != INT_MAX)
 		dev_info(dev, "hardware thermal reset at %d C\n", reset_temp / 1000);
@@ -1725,8 +1732,6 @@ static int lvts_probe(struct platform_device *pdev)
 	lvts_td->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(lvts_td->base))
 		return dev_err_probe(dev, PTR_ERR(lvts_td->base), "Failed to map io resource\n");
-
-	golden_temp_offset = lvts_data->temp_offset;
 
 	if (lvts_td->fw_configured) {
 		ret = lvts_domain_init(dev, lvts_td, lvts_data);
