@@ -564,9 +564,10 @@ static int mt6375_refresh(struct mt6375_tcpc *priv)
 	int drained, ret;
 
 	drained = mt6375_drain(priv);
-	ret = mt6375_read_state(priv, &st);
-	scoped_guard(mutex, &priv->lock)
+	scoped_guard(mutex, &priv->lock) {
+		ret = mt6375_read_state(priv, &st);
 		mt6375_update_hot(priv, ret, st);
+	}
 	if (!ret)
 		ret = drained;
 	if (!ret)
