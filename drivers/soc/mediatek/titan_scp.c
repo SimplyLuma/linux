@@ -508,7 +508,7 @@ static void __iomem *map_bank(struct device_node *node, int index, u32 address, 
 	return of_iomap(node, index);
 }
 
-static int setup_mailboxes(struct device_node *scp)
+static int setup_mailboxes(struct device_node *scp, int *requested)
 {
 	struct device_node *ao __free(device_node) = of_find_node_by_path("/scp-infracfg-ao");
 	int i, ret;
@@ -531,22 +531,24 @@ static int setup_mailboxes(struct device_node *scp)
 	}
 	for (i = 0; i < ARRAY_SIZE(lines); i++) {
 		lines[i] = of_irq_get(scp, i);
-		if (lines[i] <= 0) {
-			ret = -ENODEV;
-			goto fail;
-		}
+		if (lines[i] <= 0)
+			return -ENODEV;
 		ret = request_irq(lines[i], host_irq, IRQF_NO_AUTOEN, "titan_scp", &lines[i]);
 		if (ret)
-			goto fail;
+			return ret;
+		(*requested)++;
 	}
 	atomic_set(&phase, ARMED);
 	for (i = 0; i < ARRAY_SIZE(lines); i++)
 		enable_irq(lines[i]);
 	return 0;
-fail:
-	while (i--)
-		free_irq(lines[i], &lines[i]);
-	return ret;
+}
+
+static void unmap_bank(void __iomem **bank)
+{
+	if (!IS_ERR_OR_NULL(*bank))
+		iounmap(*bank);
+	*bank = NULL;
 }
 
 static int wait_calibration(void)
@@ -617,11 +619,12 @@ static int boot_once(void)
 static int titan_scp_start(void)
 {
 	struct device_node *scp __free(device_node) = of_find_node_by_path("/scp@1c400000");
-	int ret, release;
+	void __iomem *tcm = NULL;
+	int requested = 0;
+	int i, ret, release;
 
 	if (logger_ack) {
-		void __iomem *tcm = map_bank(scp, 0, 0x1c400000, SZ_1M);
-
+		tcm = map_bank(scp, 0, 0x1c400000, SZ_1M);
 		ret = titan_log_prepare(&logger, tcm, region_base[3], region_size[3]);
 		if (ret)
 			goto dead;
@@ -637,7 +640,7 @@ static int titan_scp_start(void)
 		titan_scp_clock_disable(&clock_data);
 		goto dead;
 	}
-	ret = setup_mailboxes(scp);
+	ret = setup_mailboxes(scp, &requested);
 	titan_scp_clock_disable(&clock_data);
 	if (!ret) {
 		ret = titan_scp_clock_enable(&clock_data);
@@ -654,8 +657,10 @@ static int titan_scp_start(void)
 	ret = ret ?: release;
 	if (!ret) {
 		guard(spinlock_irqsave)(&state_lock);
-		if (atomic_cmpxchg(&phase, ACK, ONLINE) != ACK)
-			return -EIO;
+		if (atomic_cmpxchg(&phase, ACK, ONLINE) != ACK) {
+			ret = -EIO;
+			goto dead;
+		}
 		WRITE_ONCE(enable, 2);
 		if (logger.sent)
 			schedule_delayed_work(&logger.snapshot, msecs_to_jiffies(2500));
@@ -664,6 +669,22 @@ static int titan_scp_start(void)
 	}
 dead:
 	host_dead(ret);
+	while (requested--)
+		free_irq(lines[requested], &lines[requested]);
+	for (i = 0; i < ARRAY_SIZE(boxes); i++) {
+		unmap_bank(&boxes[i].clear);
+		unmap_bank(&boxes[i].set);
+		unmap_bank(&boxes[i].data);
+	}
+	unmap_bank(&cfg_ap);
+	unmap_bank(&infra);
+	unmap_bank(&clock_data.vlp);
+	if (!IS_ERR_OR_NULL(clock_data.parent))
+		clk_put(clock_data.parent);
+	clock_data.parent = NULL;
+	unmap_bank(&logger.dram);
+	unmap_bank(&tcm);
+	logger.tcm = NULL;
 	return ret;
 }
 
