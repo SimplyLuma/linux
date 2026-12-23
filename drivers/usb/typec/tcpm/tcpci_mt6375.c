@@ -512,6 +512,10 @@ static unsigned int mt6375_rp_to_ma(unsigned int cc)
  * Apply the requested limit once CC has settled, then check every second for
  * as long as the source is attached that it is still what the source
  * advertises. A lost interrupt must not leave a limit of 3 A behind.
+ *
+ * More than 500 mA needs a connector that was just read and is not too hot. If
+ * the port cannot be read, or the charger does not take a setting, the request
+ * stays and is tried again: the port manager would not repeat it.
  */
 static void mt6375_monitor(struct work_struct *work)
 {
@@ -526,22 +530,27 @@ static void mt6375_monitor(struct work_struct *work)
 	if (!priv->requested_ma || priv->failed)
 		return;
 
-	ua = priv->requested_ma * 1000;
-	if (!regmap_read(rm, TCPC_CC_STATUS, &cc) &&
-	    !regmap_read(rm, MT6375_REG_MTST1, &st) &&
-	    !regmap_read(rm, TCPC_TCPC_CTRL, &ctrl) &&
-	    !regmap_read(rm, TCPC_FAULT_STATUS, &fault) &&
-	    !(ctrl & MT6375_TCPC_CTRL_WDT_EN) && !(fault & MT6375_FAULTS) &&
-	    mt6375_vbus_ok(priv, st) && mt6375_rp_to_ma(cc) == priv->requested_ma &&
-	    (ua == priv->applied_ua || !mt6375_apply_limit(priv, ua))) {
+	ret = mt6375_read_state(priv, &st);
+	mt6375_update_hot(priv, ret, st);
+	if (!ret)
+		ret = regmap_read(rm, TCPC_CC_STATUS, &cc);
+	if (!ret)
+		ret = regmap_read(rm, TCPC_TCPC_CTRL, &ctrl);
+	if (!ret)
+		ret = regmap_read(rm, TCPC_FAULT_STATUS, &fault);
+
+	if (ret || (!(ctrl & MT6375_TCPC_CTRL_WDT_EN) && !(fault & MT6375_FAULTS) &&
+		    mt6375_vbus_ok(priv, st) && mt6375_rp_to_ma(cc) == priv->requested_ma)) {
+		ua = priv->requested_ma * 1000;
+		if (ret || priv->hot ||
+		    (ua != priv->applied_ua && mt6375_apply_limit(priv, ua)))
+			mt6375_apply_limit(priv, 0);
 		queue_delayed_work(system_freezable_wq, &priv->monitor, HZ);
 		return;
 	}
 
 	dev_warn_ratelimited(priv->dev, "source changed, back to 500 mA\n");
 	priv->requested_ma = 0;
-	ret = mt6375_read_state(priv, &st);
-	mt6375_update_hot(priv, ret, st);
 	mt6375_apply_limit(priv, 0);
 	tcpm_cc_change(tcpci_get_tcpm_port(priv->tcpci));
 	tcpm_vbus_change(tcpci_get_tcpm_port(priv->tcpci));
