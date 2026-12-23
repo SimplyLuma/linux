@@ -5,7 +5,7 @@
  * The port controller is a TCPCI device with its own I2C address behind the
  * MT6375 interrupt controller. It tells the charger of the same chip how much
  * current the attached source advertises on CC. Any doubt about that value
- * takes the charger back to 500 mA.
+ * takes the charger back to 500 mA. A connector that is too hot stops charging.
  *
  * Not supported: Power Delivery, sourcing VBUS or VCONN, dual role, and the
  * water and foreign object detection of the chip.
@@ -38,6 +38,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/string.h>
+#include <linux/timekeeping.h>
 #include <linux/usb/tcpci.h>
 #include <linux/usb/tcpm.h>
 #include <linux/workqueue.h>
@@ -108,6 +109,8 @@
 /* Time for CC to settle after the charger has seen VBUS */
 #define MT6375_ATTACH_MS	200
 #define MT6375_MAX_DRAIN	8
+/* Charging and more than 500 mA wait this long after the connector was too hot */
+#define MT6375_COOL_DOWN_S	60
 
 struct mt6375_tcpc {
 	struct device *dev;
@@ -119,11 +122,15 @@ struct mt6375_tcpc {
 	int charger_online;
 	struct delayed_work monitor;
 	struct delayed_work resample;
+	struct delayed_work heat;
 	struct mutex drain_lock;	/* reading and clearing the event registers */
 	struct mutex lock;		/* the members below, nests in drain_lock */
 	unsigned int requested_ma;	/* for the present source, 0 if there is none */
 	unsigned int applied_ua;	/* last limit the charger accepted */
 	bool failed;			/* no trust in the port, 500 mA until reboot */
+	int hot;			/* what the charger was told, -1 for nothing yet */
+	bool cooling;			/* cool again, but charging still waits */
+	time64_t cool_down_end;		/* in seconds since boot, with sleep */
 };
 
 /* The implemented bits of MTINT1..7, write 1 to clear */
@@ -349,10 +356,15 @@ static int mt6375_set_sink_rd(struct tcpci *tcpci, struct tcpci_data *tdata)
 	return ret;
 }
 
-/* VBUS valid, not below 0.8 V, and no overtemperature at the connector */
-static bool mt6375_vbus_ok(unsigned int st)
+/*
+ * VBUS valid, not below 0.8 V, and no overtemperature at the connector, now or
+ * within the last minute. The port manager takes the source for gone until then
+ * and attaches it again afterwards, which brings back its current limit.
+ */
+static bool mt6375_vbus_ok(struct mt6375_tcpc *priv, unsigned int st)
 {
-	return (st & MT6375_VBUS_STATE) == MT6375_VBUSVALID;
+	return (st & MT6375_VBUS_STATE) == MT6375_VBUSVALID &&
+	       ktime_get_boottime_seconds() >= READ_ONCE(priv->cool_down_end);
 }
 
 static int mt6375_get_vbus(struct tcpci *tcpci, struct tcpci_data *tdata)
@@ -362,7 +374,7 @@ static int mt6375_get_vbus(struct tcpci *tcpci, struct tcpci_data *tdata)
 	if (regmap_read(tdata->regmap, MT6375_REG_MTST1, &st))
 		return 0;
 
-	return mt6375_vbus_ok(st);
+	return mt6375_vbus_ok(tdata_to_mt6375(tdata), st);
 }
 
 /* The charger input takes VBUS on its own, there is nothing to switch. */
@@ -386,6 +398,50 @@ static int mt6375_apply_limit(struct mt6375_tcpc *priv, unsigned int ua)
 	priv->applied_ua = ret ? 0 : ua;
 
 	return ret;
+}
+
+/*
+ * Called with priv->lock held and with the result of reading MTST1. A connector
+ * that cannot be read may be hot, but only a real overtemperature starts the
+ * pause. Without charging the charger draws less, but the system still runs
+ * from the source.
+ */
+static void mt6375_update_hot(struct mt6375_tcpc *priv, int err, unsigned int st)
+{
+	bool otp = !err && (st & MT6375_TYPECOTP);
+	time64_t now = ktime_get_boottime_seconds();
+	union power_supply_propval val;
+	bool cooling, hot;
+	int ret;
+
+	if (otp)
+		WRITE_ONCE(priv->cool_down_end, now + MT6375_COOL_DOWN_S);
+
+	cooling = !err && !otp && now < priv->cool_down_end;
+	if (cooling && !priv->cooling)
+		dev_info_ratelimited(priv->dev, "connector no longer too hot, charging waits for %lld s\n",
+				     priv->cool_down_end - now);
+	priv->cooling = cooling;
+
+	hot = err || otp || cooling;
+	if (hot == priv->hot)
+		return;
+
+	val.intval = hot ? POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+			   POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+	ret = power_supply_set_property(priv->charger,
+					POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR, &val);
+	if (ret) {
+		dev_err_ratelimited(priv->dev, "failed to %s charging: %d\n",
+				    hot ? "stop" : "allow", ret);
+		return;
+	}
+
+	if (hot)
+		dev_warn(priv->dev, "connector too hot or not readable, charging stopped\n");
+	else if (priv->hot > 0)
+		dev_info(priv->dev, "connector temperature fine, charging allowed\n");
+	priv->hot = hot;
 }
 
 static int mt6375_limit(struct mt6375_tcpc *priv, u32 max_ma, u32 mv)
@@ -444,7 +500,8 @@ static void mt6375_monitor(struct work_struct *work)
 	struct mt6375_tcpc *priv = container_of(to_delayed_work(work),
 						struct mt6375_tcpc, monitor);
 	struct regmap *rm = priv->tdata.regmap;
-	unsigned int cc, st, ctrl, fault, ua;
+	unsigned int cc, st = 0, ctrl, fault, ua;
+	int ret;
 
 	guard(mutex)(&priv->lock);
 
@@ -457,7 +514,7 @@ static void mt6375_monitor(struct work_struct *work)
 	    !regmap_read(rm, TCPC_TCPC_CTRL, &ctrl) &&
 	    !regmap_read(rm, TCPC_FAULT_STATUS, &fault) &&
 	    !(ctrl & MT6375_TCPC_CTRL_WDT_EN) && !(fault & MT6375_FAULTS) &&
-	    mt6375_vbus_ok(st) && mt6375_rp_to_ma(cc) == priv->requested_ma &&
+	    mt6375_vbus_ok(priv, st) && mt6375_rp_to_ma(cc) == priv->requested_ma &&
 	    (ua == priv->applied_ua || !mt6375_apply_limit(priv, ua))) {
 		queue_delayed_work(system_freezable_wq, &priv->monitor, HZ);
 		return;
@@ -465,6 +522,8 @@ static void mt6375_monitor(struct work_struct *work)
 
 	dev_warn_ratelimited(priv->dev, "source changed, back to 500 mA\n");
 	priv->requested_ma = 0;
+	ret = regmap_read(rm, MT6375_REG_MTST1, &st);
+	mt6375_update_hot(priv, ret, st);
 	mt6375_apply_limit(priv, 0);
 	tcpm_cc_change(tcpci_get_tcpm_port(priv->tcpci));
 	tcpm_vbus_change(tcpci_get_tcpm_port(priv->tcpci));
@@ -474,29 +533,67 @@ static int mt6375_refresh(struct mt6375_tcpc *priv)
 {
 	struct tcpm_port *port = tcpci_get_tcpm_port(priv->tcpci);
 	struct regmap *rm = priv->tdata.regmap;
-	unsigned int st, cc;
-	int ret;
+	unsigned int st = 0, cc;
+	int drained, ret;
 
-	ret = mt6375_drain(priv);
+	drained = mt6375_drain(priv);
+	ret = regmap_read(rm, MT6375_REG_MTST1, &st);
+	scoped_guard(mutex, &priv->lock)
+		mt6375_update_hot(priv, ret, st);
 	if (!ret)
-		ret = regmap_read(rm, MT6375_REG_MTST1, &st);
+		ret = drained;
 	if (!ret)
 		ret = regmap_read(rm, TCPC_CC_STATUS, &cc);
 	if (ret) {
-		dev_err(priv->dev, "failed to read events: %d, 500 mA until reboot\n", ret);
 		mt6375_set_failed(priv);
+		dev_err_ratelimited(priv->dev, "failed to read events: %d, 500 mA until reboot\n",
+				    ret);
 		mt6375_limit(priv, 0, 0);
 		return ret;
 	}
 
 	/* Do not wait for the port manager to notice that the source is gone. */
-	if (READ_ONCE(priv->failed) || !mt6375_vbus_ok(st) || !mt6375_rp_to_ma(cc))
+	if (READ_ONCE(priv->failed) || !mt6375_vbus_ok(priv, st) || !mt6375_rp_to_ma(cc))
 		mt6375_limit(priv, 0, 0);
 
 	tcpm_vbus_change(port);
 	tcpm_cc_change(port);
 
 	return 0;
+}
+
+/*
+ * Look at the temperature every second for as long as the charger sees VBUS.
+ * This must not depend on an interrupt, on the port manager having attached the
+ * source, or on the state of the port. The detector is switched on again in case
+ * the setup has failed or the chip has reset itself.
+ */
+static void mt6375_watch_heat(struct work_struct *work)
+{
+	struct mt6375_tcpc *priv = container_of(to_delayed_work(work),
+						struct mt6375_tcpc, heat);
+	struct regmap *rm = priv->tdata.regmap;
+	bool was_hot, hot;
+	unsigned int st = 0;
+	int ret;
+
+	if (!READ_ONCE(priv->charger_online))
+		return;
+
+	scoped_guard(mutex, &priv->lock) {
+		was_hot = priv->hot > 0;
+		ret = regmap_set_bits(rm, MT6375_REG_TYPECOTPCTRL, MT6375_TYPECOTP_FWEN);
+		if (!ret)
+			ret = regmap_read(rm, MT6375_REG_MTST1, &st);
+		mt6375_update_hot(priv, ret, st);
+		hot = priv->hot;
+	}
+
+	/* The port manager took the source for gone, it has to look again. */
+	if (was_hot && !hot)
+		queue_delayed_work(system_freezable_wq, &priv->resample, 0);
+
+	queue_delayed_work(system_freezable_wq, &priv->heat, HZ);
 }
 
 static irqreturn_t mt6375_tcpc_irq(int irq, void *data)
@@ -530,9 +627,11 @@ static int mt6375_charger_changed(struct notifier_block *nb, unsigned long event
 	    power_supply_get_property(priv->charger, POWER_SUPPLY_PROP_ONLINE, &online))
 		return NOTIFY_DONE;
 
-	if (xchg(&priv->charger_online, online.intval) != online.intval)
+	if (xchg(&priv->charger_online, online.intval) != online.intval) {
 		mod_delayed_work(system_freezable_wq, &priv->resample,
 				 online.intval ? msecs_to_jiffies(MT6375_ATTACH_MS) : 0);
+		mod_delayed_work(system_freezable_wq, &priv->heat, 0);
+	}
 
 	return NOTIFY_OK;
 }
@@ -542,6 +641,7 @@ static void mt6375_stop_resample(void *data)
 	struct mt6375_tcpc *priv = data;
 
 	power_supply_unreg_notifier(&priv->charger_nb);
+	cancel_delayed_work_sync(&priv->heat);
 	cancel_delayed_work_sync(&priv->resample);
 }
 
@@ -607,9 +707,11 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 
 	priv->dev = dev;
 	priv->charger_online = -1;
+	priv->hot = -1;
 	priv->charger_nb.notifier_call = mt6375_charger_changed;
 	INIT_DELAYED_WORK(&priv->monitor, mt6375_monitor);
 	INIT_DELAYED_WORK(&priv->resample, mt6375_resample);
+	INIT_DELAYED_WORK(&priv->heat, mt6375_watch_heat);
 
 	ret = devm_mutex_init(dev, &priv->drain_lock);
 	if (ret)

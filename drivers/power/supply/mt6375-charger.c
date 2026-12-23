@@ -137,6 +137,7 @@ struct mt6375_chg {
 	unsigned int typec_ua;	/* what the Type-C port allows, 0 if unknown */
 	bool protection_ok;	/* OVP and watchdog are set as on stock */
 	bool faulted;		/* OVP or watchdog event: no charging until reboot */
+	bool inhibited;		/* the Type-C port has stopped charging */
 	bool cool;
 	bool temp_valid;	/* a battery temperature allows full charging */
 	bool policy_retry;	/* the last temperature policy was not applied */
@@ -383,7 +384,8 @@ static int mt6375_chg_apply_policy(struct mt6375_chg *chg, bool charge)
 	}
 
 	return regmap_update_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN,
-				  charge && !chg->faulted ? MT6375_CHG_EN : 0);
+				  charge && !chg->faulted && !chg->inhibited ?
+				  MT6375_CHG_EN : 0);
 }
 
 /*
@@ -520,6 +522,10 @@ static int mt6375_chg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = chg->health;
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		val->intval = chg->inhibited ? POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+					       POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		break;
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		val->intval = chg->usb_type;
 		break;
@@ -555,6 +561,7 @@ static const enum power_supply_property mt6375_chg_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 	POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT,
@@ -562,6 +569,35 @@ static const enum power_supply_property mt6375_chg_properties[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
 };
+
+/*
+ * The Type-C port driver stops charging while the connector is too hot. The
+ * temperature work turns it on again, after it has set all limits.
+ */
+static int mt6375_chg_set_behaviour(struct mt6375_chg *chg, int behaviour)
+{
+	int ret = 0;
+
+	if (behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+	    behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+		return -EINVAL;
+
+	mutex_lock(&chg->lock);
+	chg->inhibited = behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+	if (chg->inhibited) {
+		ret = regmap_clear_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN);
+		if (ret)
+			mt6375_chg_hold(chg);
+	} else {
+		chg->policy_retry = true;
+		if (chg->online)
+			mod_delayed_work(system_dfl_wq, &chg->temp_work, 0);
+	}
+	mutex_unlock(&chg->lock);
+
+	power_supply_changed(chg->psy);
+	return ret;
+}
 
 /*
  * The Type-C port driver sets the input current limit to what the source
@@ -574,6 +610,9 @@ static int mt6375_chg_set_property(struct power_supply *psy,
 	struct mt6375_chg *chg = power_supply_get_drvdata(psy);
 	unsigned int stat;
 	int ret;
+
+	if (psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
+		return mt6375_chg_set_behaviour(chg, val->intval);
 
 	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT ||
 	    val->intval < 0 || val->intval > MT6375_AICR_MAX_UA)
@@ -613,6 +652,8 @@ static const struct power_supply_desc mt6375_chg_psy_desc = {
 		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_DCP),
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.properties = mt6375_chg_properties,
 	.num_properties = ARRAY_SIZE(mt6375_chg_properties),
 	.get_property = mt6375_chg_get_property,
