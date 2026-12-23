@@ -28,6 +28,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -111,6 +112,8 @@
 /* Time for CC to settle after the charger has seen VBUS */
 #define MT6375_ATTACH_MS	200
 #define MT6375_MAX_DRAIN	8
+/* A choice, as it is not known how long the detector takes to start */
+#define MT6375_DETECTOR_START	HZ
 /* Charging and more than 500 mA wait this long after the connector was too hot */
 #define MT6375_COOL_DOWN_S	60
 
@@ -132,6 +135,8 @@ struct mt6375_tcpc {
 	bool failed;			/* no trust in the port, 500 mA until reboot */
 	int hot;			/* what the charger was told, -1 for nothing yet */
 	bool cooling;			/* cool again, but charging still waits */
+	bool detector_on;		/* seen on at the last look */
+	unsigned long detector_since;	/* jiffies when it was first seen on */
 	time64_t cool_down_end;		/* in seconds since boot, with sleep */
 };
 
@@ -403,19 +408,41 @@ static int mt6375_apply_limit(struct mt6375_tcpc *priv, unsigned int ua)
 }
 
 /*
- * The detector only reports while it is on. The setup may have failed before it
- * was switched on, or the chip may have reset itself.
+ * Called with priv->lock held. The detector only reports while it is on. The
+ * setup may have failed before it was switched on, or the chip may have reset
+ * itself. Returns -EINPROGRESS with a valid state while the detector has not
+ * been on for long enough to believe that the connector is not too hot.
  */
 static int mt6375_read_state(struct mt6375_tcpc *priv, unsigned int *st)
 {
 	struct regmap *rm = priv->tdata.regmap;
+	unsigned int ctrl;
 	int ret;
 
-	ret = regmap_set_bits(rm, MT6375_REG_TYPECOTPCTRL, MT6375_TYPECOTP_FWEN);
+	ret = regmap_read(rm, MT6375_REG_TYPECOTPCTRL, &ctrl);
 	if (ret)
 		return ret;
 
-	return regmap_read(rm, MT6375_REG_MTST1, st);
+	if (!(ctrl & MT6375_TYPECOTP_FWEN)) {
+		priv->detector_on = false;
+		ret = regmap_set_bits(rm, MT6375_REG_TYPECOTPCTRL, MT6375_TYPECOTP_FWEN);
+		if (ret)
+			return ret;
+	}
+	if (!priv->detector_on) {
+		priv->detector_on = true;
+		priv->detector_since = jiffies;
+	}
+
+	ret = regmap_read(rm, MT6375_REG_MTST1, st);
+	if (ret || (*st & MT6375_TYPECOTP))
+		return ret;
+
+	/* It was found on at each look since then. */
+	if (time_before(jiffies, priv->detector_since + MT6375_DETECTOR_START))
+		return -EINPROGRESS;
+
+	return 0;
 }
 
 /*
@@ -457,7 +484,9 @@ static void mt6375_update_hot(struct mt6375_tcpc *priv, int err, unsigned int st
 		return;
 	}
 
-	if (err)
+	if (err == -EINPROGRESS)
+		dev_info(priv->dev, "charging waits for the connector temperature detector\n");
+	else if (err)
 		dev_warn(priv->dev, "connector temperature not readable: %d, charging stopped\n",
 			 err);
 	else if (otp)
@@ -575,7 +604,8 @@ static int mt6375_refresh(struct mt6375_tcpc *priv)
 		ret = mt6375_read_state(priv, &st);
 		mt6375_update_hot(priv, ret, st);
 	}
-	if (!ret)
+	/* The detector is still starting, but the port has been read. */
+	if (!ret || ret == -EINPROGRESS)
 		ret = drained;
 	if (!ret)
 		ret = regmap_read(rm, TCPC_CC_STATUS, &cc);
