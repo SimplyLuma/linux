@@ -300,17 +300,17 @@ static int mt6375_init_port(struct tcpci *tcpci, struct tcpci_data *tdata)
 	unsigned int ctrl;
 	int ret;
 
+	/* The port manager registers the port even if this fails. */
 	ret = mt6375_tcpc_reset(rm);
-	if (ret)
+	if (!ret)
+		ret = mt6375_tcpc_setup(rm);
+	if (!ret)
+		ret = mt6375_tcpc_setup_events(rm);
+	if (ret) {
+		dev_err(priv->dev, "failed to set up the port: %d, 500 mA until reboot\n", ret);
+		mt6375_set_failed(priv);
 		return ret;
-
-	ret = mt6375_tcpc_setup(rm);
-	if (ret)
-		return ret;
-
-	ret = mt6375_tcpc_setup_events(rm);
-	if (ret)
-		return ret;
+	}
 
 	if (regmap_read(rm, TCPC_TCPC_CTRL, &ctrl) || (ctrl & MT6375_TCPC_CTRL_WDT_EN)) {
 		dev_err(priv->dev, "watchdog on or unreadable, 500 mA until reboot\n");
