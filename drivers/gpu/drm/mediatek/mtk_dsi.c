@@ -640,6 +640,16 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 	return ret;
 }
 
+/*
+ * A flag is cleared by writing 0 to it, and writing 1 leaves it alone. So write
+ * 1 to all others instead of what was read before: a flag that the controller
+ * raises between the read and the write would be written as 0 and lost.
+ */
+static void mtk_dsi_irq_ack(struct mtk_dsi *dsi, u32 flags)
+{
+	writel(~flags, dsi->regs + DSI_INTSTA);
+}
+
 static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 {
 	struct mtk_dsi *dsi = dev_id;
@@ -654,7 +664,7 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 			tmp = readl(dsi->regs + DSI_INTSTA);
 		} while (tmp & DSI_BUSY);
 
-		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
+		mtk_dsi_irq_ack(dsi, status);
 		mtk_dsi_irq_data_set(dsi, status);
 		wake_up_interruptible(&dsi->irq_wait_queue);
 	}
