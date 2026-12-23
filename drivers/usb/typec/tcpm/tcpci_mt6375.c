@@ -440,6 +440,8 @@ static void mt6375_update_hot(struct mt6375_tcpc *priv, int err, unsigned int st
 	priv->cooling = cooling;
 
 	hot = err || otp || cooling;
+	if (hot && priv->applied_ua)
+		mt6375_apply_limit(priv, 0);
 	if (hot == priv->hot)
 		return;
 
