@@ -457,8 +457,13 @@ static void mt6375_update_hot(struct mt6375_tcpc *priv, int err, unsigned int st
 		return;
 	}
 
-	if (hot)
-		dev_warn(priv->dev, "connector too hot or not readable, charging stopped\n");
+	if (err)
+		dev_warn(priv->dev, "connector temperature not readable: %d, charging stopped\n",
+			 err);
+	else if (otp)
+		dev_warn(priv->dev, "connector too hot, charging stopped\n");
+	else if (hot)
+		dev_warn(priv->dev, "connector still cooling down, charging stopped\n");
 	else if (priv->hot > 0)
 		dev_info(priv->dev, "connector temperature fine, charging allowed\n");
 	priv->hot = hot;
