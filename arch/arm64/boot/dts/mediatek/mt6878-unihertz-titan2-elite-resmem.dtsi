@@ -185,6 +185,15 @@
 		reg = <0x0 0xb8000000 0x0 0x2300000>;
 		no-map;
 	};
+	/* Used by firmware V02.00.04 only: the GPU MPU tables and the CONNSYS EMI start lower there. */
+	reserved@7e800000 {
+		reg = <0x0 0x7e800000 0x0 0xf0000>;
+		no-map;
+	};
+	reserved@87f20000 {
+		reg = <0x0 0x87f20000 0x0 0xe0000>;
+		no-map;
+	};
 	reserved@bf500000 {
 		reg = <0x0 0xbf500000 0x0 0x100000>;
 		no-map;
