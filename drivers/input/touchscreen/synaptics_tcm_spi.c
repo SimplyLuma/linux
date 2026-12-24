@@ -191,12 +191,12 @@ static int syna_tcm_read_message(struct syna_tcm_spi *tcm, u8 *code_out,
 		return -EPROTO;
 	}
 
+	/* Report what was copied: the caller's buffer may be the smaller one */
+	*len_out = 0;
 	if (payload && max_payload) {
-		size_t copy_len = min_t(size_t, payload_len, max_payload);
-
-		memcpy(payload, &tcm->rx_buf[2], copy_len);
+		*len_out = min_t(size_t, payload_len, max_payload);
+		memcpy(payload, &tcm->rx_buf[2], *len_out);
 	}
-	*len_out = payload_len;
 
 	return 0;
 }
