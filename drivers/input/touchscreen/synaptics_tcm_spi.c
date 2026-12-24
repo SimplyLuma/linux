@@ -142,6 +142,7 @@ static int syna_tcm_read_message(struct syna_tcm_spi *tcm, u8 *code_out,
 				 u8 *payload, size_t max_payload,
 				 size_t *len_out)
 {
+	size_t copy_len, msg_len, chunk, done;
 	u8 hdr[4];
 	u16 payload_len;
 	int ret, attempt;
@@ -169,34 +170,37 @@ static int syna_tcm_read_message(struct syna_tcm_spi *tcm, u8 *code_out,
 	}
 
 	/*
-	 * In TCM v1 over SPI, a continued read begins with [0xA5, 0x03],
-	 * followed by payload_len bytes of data and a 1-byte 0x5A footer.
+	 * In TCM v1 over SPI, a continued read begins with [0xA5, 0x03]. The
+	 * payload and a 1-byte 0x5A footer follow, split over several continued
+	 * reads when they don't fit in one transfer. Read the message to its end
+	 * even if the caller has no room for it: the controller keeps its
+	 * interrupt line active until then.
 	 */
-	if (payload_len + 3 > TCM_MAX_MSG_SIZE) {
-		dev_warn_ratelimited(&tcm->spi->dev,
-				     "Oversized TCM payload: %u bytes (code=0x%02x)\n",
-				     payload_len, hdr[1]);
-		return -EMSGSIZE;
-	}
+	copy_len = payload ? min_t(size_t, payload_len, max_payload) : 0;
+	msg_len = payload_len + 1;
 
-	ret = syna_tcm_spi_xfer(tcm, NULL, tcm->rx_buf, payload_len + 3);
-	if (ret < 0)
-		return ret;
+	for (done = 0; done < msg_len; done += chunk) {
+		chunk = min_t(size_t, msg_len - done, TCM_MAX_MSG_SIZE - 2);
 
-	if (tcm->rx_buf[0] != TCM_MESSAGE_MARKER ||
-	    tcm->rx_buf[1] != TCM_STATUS_CONTINUED_READ) {
-		dev_dbg(&tcm->spi->dev,
-			"Unexpected continued-read header: %02x %02x (code=0x%02x len=%u)\n",
-			tcm->rx_buf[0], tcm->rx_buf[1], hdr[1], payload_len);
-		return -EPROTO;
+		ret = syna_tcm_spi_xfer(tcm, NULL, tcm->rx_buf, chunk + 2);
+		if (ret < 0)
+			return ret;
+
+		if (tcm->rx_buf[0] != TCM_MESSAGE_MARKER ||
+		    tcm->rx_buf[1] != TCM_STATUS_CONTINUED_READ) {
+			dev_dbg(&tcm->spi->dev,
+				"Unexpected continued-read header: %02x %02x (code=0x%02x len=%u)\n",
+				tcm->rx_buf[0], tcm->rx_buf[1], hdr[1], payload_len);
+			return -EPROTO;
+		}
+
+		if (done < copy_len)
+			memcpy(payload + done, &tcm->rx_buf[2],
+			       min(chunk, copy_len - done));
 	}
 
 	/* Report what was copied: the caller's buffer may be the smaller one */
-	*len_out = 0;
-	if (payload && max_payload) {
-		*len_out = min_t(size_t, payload_len, max_payload);
-		memcpy(payload, &tcm->rx_buf[2], *len_out);
-	}
+	*len_out = copy_len;
 
 	return 0;
 }
