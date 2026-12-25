@@ -3,7 +3,8 @@
 #include <linux/linkage.h>
 
 	.section ".init.rodata", "a"
-	.balign 8
+	/* Keep the blob inside one 2 MiB block of the uncompressed Image. */
+	.balign 0x200000
 SYM_DATA_START(__luma_embedded_dtb_start)
 	.incbin LUMA_EMBEDDED_DTB
 SYM_DATA_END(__luma_embedded_dtb_start)
