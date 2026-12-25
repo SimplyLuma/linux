@@ -16,6 +16,7 @@
 / {
 	model = "Pixel 9 Pro XL";
 	compatible = "google,komodo", "google,zumapro-komodo", "google,zumapro";
+	chassis-type = "handset";
 
 	memory_4: memory@a00000000 {
 		device_type = "memory";
