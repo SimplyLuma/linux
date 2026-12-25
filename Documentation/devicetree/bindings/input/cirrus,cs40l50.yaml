@@ -11,11 +11,13 @@ maintainers:
 
 description:
   CS40L50 is a haptic driver with waveform memory,
-  integrated DSP, and closed-loop algorithms.
+  integrated DSP, and closed-loop algorithms. CS40L26 is its
+  predecessor with the same DSP core and mailbox interface.
 
 properties:
   compatible:
     enum:
+      - cirrus,cs40l26a
       - cirrus,cs40l50
 
   reg:
@@ -38,6 +40,29 @@ properties:
 
   vdd-b-supply:
     description: Power supply for the boost converter.
+
+  cirrus,bst-ipk-microamp:
+    description: Boost converter peak current limit (CS40L26).
+    minimum: 800000
+    maximum: 4800000
+
+  cirrus,bst-ctl-microvolt:
+    description: Boost converter maximum output voltage (CS40L26).
+    minimum: 2500000
+    maximum: 11000000
+
+  cirrus,bst-dcm-disable:
+    type: boolean
+    description: Disable boost discontinuous conduction mode (CS40L26).
+
+  cirrus,vpbr-thld-uv:
+    description: Battery voltage below which playback is attenuated (CS40L26).
+
+  cirrus,f0-default:
+    description: Factory resonance calibration used until user space supplies one (CS40L26).
+
+  cirrus,redc-default:
+    description: Factory DC resistance calibration used until user space supplies one (CS40L26).
 
 required:
   - compatible

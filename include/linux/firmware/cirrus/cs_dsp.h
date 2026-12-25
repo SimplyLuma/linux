@@ -230,6 +230,8 @@ int cs_dsp_power_up(struct cs_dsp *dsp,
 		    const struct firmware *wmfw_firmware, const char *wmfw_filename,
 		    const struct firmware *coeff_firmware, const char *coeff_filename,
 		    const char *fw_name);
+int cs_dsp_load_extra_coeff(struct cs_dsp *dsp, const struct firmware *firmware,
+			    const char *filename);
 void cs_dsp_power_down(struct cs_dsp *dsp);
 int cs_dsp_run(struct cs_dsp *dsp);
 void cs_dsp_stop(struct cs_dsp *dsp);
