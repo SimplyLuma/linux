@@ -958,6 +958,31 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * The chip runs on when the phone is switched off with the cable in, and nobody
+ * looks at the temperatures any more. Leave the limits of an unwatched charge
+ * behind. The works are the only place that raises them or enables charging.
+ */
+static void mt6375_chg_shutdown(struct platform_device *pdev)
+{
+	struct mt6375_chg *chg = platform_get_drvdata(pdev);
+	int cv, ret;
+
+	disable_delayed_work_sync(&chg->attach_work);
+	disable_delayed_work_sync(&chg->temp_work);
+
+	mutex_lock(&chg->lock);
+	chg->protection_ok = false;
+	cv = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
+			      &mt6375_cv_range, MT6375_SAFE_CV_UV);
+	ret = mt6375_chg_set_current(chg, MT6375_SDP_UA);
+	if (cv || ret) {
+		dev_err(chg->dev, "failed to limit charging for power off\n");
+		regmap_clear_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN);
+	}
+	mutex_unlock(&chg->lock);
+}
+
 static DEFINE_SIMPLE_DEV_PM_OPS(mt6375_chg_pm_ops, mt6375_chg_suspend, NULL);
 
 static const struct of_device_id mt6375_chg_of_match[] = {
@@ -974,6 +999,7 @@ static struct platform_driver mt6375_chg_driver = {
 		.suppress_bind_attrs = true,
 	},
 	.probe = mt6375_chg_probe,
+	.shutdown = mt6375_chg_shutdown,
 };
 module_platform_driver(mt6375_chg_driver);
 
