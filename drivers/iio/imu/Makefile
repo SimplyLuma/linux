@@ -35,3 +35,4 @@ obj-$(CONFIG_SMI240) += smi240.o
 obj-y += smi330/
 obj-y += st_lsm6dsx/
 obj-y += st_lsm9ds0/
+obj-$(CONFIG_TITAN2E_SENSORS) += titan2e/
