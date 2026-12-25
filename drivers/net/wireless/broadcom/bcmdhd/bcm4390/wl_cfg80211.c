@@ -11615,11 +11615,9 @@ wl_cfg80211_mgmt_auth_tx(struct net_device *dev, bcm_struct_cfgdev *cfgdev,
 #define MAX_NUM_OF_ASSOCIATED_DEV       64
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
 static s32
-/* NOTE(mainline): 7.3: cookie is now assigned by the cfg80211 core
- * (cfg80211_assign_cookie()) and passed in by value; the driver must echo it
- * in the tx-status events instead of generating its own. */
+/* 7.2 cfg80211 passes the cookie by pointer; the driver assigns it. */
 wl_cfg80211_mgmt_tx(struct wiphy *wiphy, bcm_struct_cfgdev *cfgdev,
-	struct cfg80211_mgmt_tx_params *params, u64 cookie)
+	struct cfg80211_mgmt_tx_params *params, u64 *cookie_out)
 #else
 static s32
 wl_cfg80211_mgmt_tx(struct wiphy *wiphy, bcm_struct_cfgdev *cfgdev,
@@ -11655,10 +11653,15 @@ wl_cfg80211_mgmt_tx(struct wiphy *wiphy, bcm_struct_cfgdev *cfgdev,
 	s32 bssidx = 0;
 	bool ack = false;
 	s8 eabuf[ETHER_ADDR_STR_LEN];
+	static atomic64_t mgmt_cookie = ATOMIC64_INIT(1);
+	u64 cookie = (u64)atomic64_inc_return(&mgmt_cookie);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)) || defined(WL_MLO_BKPORT)
 	struct net_info *netinfo = NULL;
 	wl_mlo_link_t *linkinfo = NULL;
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)) || defined(WL_MLO_BKPORT) */
+
+	if (cookie_out)
+		*cookie_out = cookie;
 
 	WL_DBG(("Enter \n"));
 
