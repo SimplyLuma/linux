@@ -98,6 +98,8 @@ static int aw36404_probe(struct platform_device *pdev)
 		return ret;
 
 	aw->cdev.max_brightness = max_step - aw->min_step + 1;
+	/* Off while the phone sleeps, back afterwards. */
+	aw->cdev.flags |= LED_CORE_SUSPENDRESUME;
 	aw->cdev.brightness_set_blocking = aw36404_brightness_set;
 	init_data.fwnode = dev_fwnode(dev);
 	return devm_led_classdev_register_ext(dev, &aw->cdev, &init_data);
