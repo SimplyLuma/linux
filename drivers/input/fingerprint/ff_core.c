@@ -185,6 +185,8 @@ static void ff_release(struct ff_context *ctx)
 	disable_irq_wake(ctx->irq);
 	free_irq(ctx->irq, ctx);
 	ctx->irq_enabled = false;
+	cancel_work_sync(&ctx->event_work);
+	WRITE_ONCE(ctx->poll_event, FF_POLLEVT_NONE);
 
 	if (ctx->power_on) {
 		ff_power_down(ctx);
@@ -335,8 +337,6 @@ static int ff_close(struct inode *inode, struct file *filp)
 		return 0;
 
 	ff_release(ctx);
-	cancel_work_sync(&ctx->event_work);
-	WRITE_ONCE(ctx->poll_event, FF_POLLEVT_NONE);
 	WRITE_ONCE(ctx->event_type, FF_EVENT_NETLINK);
 	__pm_relax(ctx->ws_ctl);
 
