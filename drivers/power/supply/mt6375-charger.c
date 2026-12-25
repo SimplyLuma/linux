@@ -107,9 +107,11 @@ enum {
 #define MT6375_TEMP_MAX		450
 #define MT6375_TEMP_MAX_RESUME	390
 #define MT6375_TEMP_POLL	(30 * HZ)
-/* Stock limits the charge current below 10 degC. */
+/* Stock JEITA t2 and hysteresis: less current and voltage for a cool battery. */
 #define MT6375_TEMP_COOL	100
+#define MT6375_TEMP_COOL_END	160
 #define MT6375_COOL_ICHG_UA	600000
+#define MT6375_COOL_CV_UV	4240000
 /* How long one attachment may charge without a battery temperature. */
 #define MT6375_BLIND_MAX	(10 * 60 * HZ)
 #define MT6375_POLICY_RETRY	(5 * HZ)
@@ -394,12 +396,14 @@ static int mt6375_chg_battery_temp(struct power_supply *psy, void *data)
 /* Called with chg->lock held. Charging only runs while all limits are set. */
 static int mt6375_chg_apply_policy(struct mt6375_chg *chg, bool charge)
 {
-	int cv, ret;
+	int uV = MT6375_SAFE_CV_UV, cv, ret;
+
+	if (chg->temp_valid)
+		uV = chg->cool ? MT6375_COOL_CV_UV : MT6375_CV_UV;
 
 	/* Try both, so that a stuck CV does not keep an old input limit alive. */
 	cv = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
-			      &mt6375_cv_range, chg->temp_valid ?
-			      MT6375_CV_UV : MT6375_SAFE_CV_UV);
+			      &mt6375_cv_range, uV);
 	ret = mt6375_chg_set_current(chg, chg->bc12_ua);
 	if (cv)
 		ret = cv;
@@ -469,7 +473,7 @@ static void mt6375_chg_temp_work(struct work_struct *work)
 		health = POWER_SUPPLY_HEALTH_GOOD;
 	}
 
-	cool = known && temp < MT6375_TEMP_COOL;
+	cool = known && temp < (chg->cool ? MT6375_TEMP_COOL_END : MT6375_TEMP_COOL);
 	valid = known && health == POWER_SUPPLY_HEALTH_GOOD;
 
 	changed = chg->policy_retry || health != chg->health ||
