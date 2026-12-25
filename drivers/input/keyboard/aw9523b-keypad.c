@@ -38,6 +38,7 @@
 #define AW9523_MAX_ROWS		16
 #define AW9523_MAX_COLS		16
 #define AW9523_POLL_MS		15
+#define AW9523_RESCAN_MS	12
 
 #define AW9523_MAX_LAYER_KEYS	4
 #define AW9523_MAX_LAYER_MAP	64
@@ -214,35 +215,31 @@ static void aw9523b_set_caps_capability(struct aw9523b_keypad *kp)
 	input_set_capability(kp->input, EV_KEY, KEY_CAPSLOCK);
 }
 
-static void aw9523b_scan(struct aw9523b_keypad *kp)
+/* Return true while the matrix may still contain a pressed key. */
+static bool aw9523b_scan_locked(struct aw9523b_keypad *kp)
 {
 	struct input_dev *input = kp->input;
 	unsigned int c, r;
-	u16 in, rows;
-	int ret;
-
-	guard(mutex)(&kp->lock);
-	if (kp->suspended)
-		return;
+	u16 in, rows, active = 0;
+	int ret, restore;
 
 	/*
 	 * Driving one column at a time changes the row inputs whenever a key
 	 * is held, which would re-raise the interrupt: mask it while scanning.
 	 */
-	aw9523b_write16(kp, AW9523_INT0, 0xffff);
-
-	for (c = 0; c < kp->ncols; c++) {
+	ret = aw9523b_write16(kp, AW9523_INT0, 0xffff);
+	for (c = 0; !ret && c < kp->ncols; c++) {
 		ret = aw9523b_drive(kp, c);
 		if (!ret)
 			ret = aw9523b_read16(kp, AW9523_IN0, &in);
-		if (ret) {
-			dev_err_ratelimited(&kp->client->dev, "scan failed: %d\n", ret);
+		if (ret)
 			break;
-		}
+
 		rows = 0;
 		for (r = 0; r < kp->nrows; r++)
 			if (!(in & BIT(kp->row_bit[r])))
 				rows |= BIT(r);
+		active |= rows;
 
 		for (r = 0; r < kp->nrows; r++) {
 			bool down = rows & BIT(r);
@@ -258,17 +255,33 @@ static void aw9523b_scan(struct aw9523b_keypad *kp)
 	}
 	input_sync(input);
 
-	/*
-	 * Back to rest: all columns low. Reading the inputs latches the at-rest
-	 * state, so only a real change raises the next interrupt.
-	 */
-	aw9523b_drive(kp, -1);
-	aw9523b_read16(kp, AW9523_IN0, &in);
-	aw9523b_write16(kp, AW9523_INT0, (u16)~kp->row_mask);
+	/* Also catch a press after its column was sampled but before rearming. */
+	restore = aw9523b_drive(kp, -1);
+	if (!restore)
+		restore = aw9523b_read16(kp, AW9523_IN0, &in);
+	if (aw9523b_write16(kp, AW9523_INT0, (u16)~kp->row_mask) || ret || restore) {
+		dev_err_ratelimited(&kp->client->dev, "matrix scan failed, retrying\n");
+		return true;
+	}
 
-	/* The rest read can latch a release after its column was sampled. */
-	if (kp->client->irq > 0 && memchr_inv(kp->state, 0, sizeof(kp->state)))
-		schedule_delayed_work(&kp->rescan, msecs_to_jiffies(AW9523_POLL_MS));
+	return active || (~in & kp->row_mask);
+}
+
+/*
+ * With all columns low the IRQ sees the OR of the switches on each row.
+ * Rolling between two keys on that row can hide both the second press
+ * and the first release. Keep sampling until a complete scan and the
+ * at-rest inputs both agree the keyboard is idle.
+ */
+static void aw9523b_scan(struct aw9523b_keypad *kp)
+{
+	guard(mutex)(&kp->lock);
+	if (kp->suspended)
+		return;
+
+	if (aw9523b_scan_locked(kp) && kp->client->irq > 0)
+		mod_delayed_work(system_freezable_wq, &kp->rescan,
+				 msecs_to_jiffies(AW9523_RESCAN_MS));
 }
 
 static void aw9523b_rescan(struct work_struct *work)
@@ -390,16 +403,7 @@ static int aw9523b_probe(struct i2c_client *client)
 		return ret;
 	aw9523b_set_caps_capability(kp);
 
-	if (client->irq > 0) {
-		ret = devm_delayed_work_autocancel(dev, &kp->rescan, aw9523b_rescan);
-		if (ret)
-			return ret;
-
-		ret = devm_request_threaded_irq(dev, client->irq, NULL, aw9523b_irq,
-						IRQF_ONESHOT, dev_name(dev), kp);
-		if (ret)
-			return dev_err_probe(dev, ret, "cannot request irq\n");
-	} else {
+	if (client->irq <= 0) {
 		ret = input_setup_polling(input, aw9523b_poll);
 		if (ret)
 			return ret;
@@ -409,6 +413,21 @@ static int aw9523b_probe(struct i2c_client *client)
 	ret = input_register_device(input);
 	if (ret)
 		return ret;
+
+	if (client->irq > 0) {
+		/* On detach, free the IRQ before cancelling work and dropping input. */
+		ret = devm_delayed_work_autocancel(dev, &kp->rescan, aw9523b_rescan);
+		if (ret)
+			return ret;
+
+		ret = devm_request_threaded_irq(dev, client->irq, NULL, aw9523b_irq,
+						IRQF_ONESHOT, dev_name(dev), kp);
+		if (ret)
+			return dev_err_probe(dev, ret, "cannot request irq\n");
+
+		/* A key held during probe may already have been latched. */
+		aw9523b_scan(kp);
+	}
 
 	dev_info(dev, "%ux%u matrix, %s\n", kp->nrows, kp->ncols,
 		 client->irq > 0 ? "interrupt driven" : "polled");
