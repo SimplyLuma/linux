@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config TITAN2E_SENSORS
+	bool "Titan 2 Elite SCP sensors"
+	depends on ARM64 && IIO=y && TITAN2E_SCP
+	select RTC_LIB
+	help
+	  Start the Titan 2 Elite SCP once at boot and expose its sensors
+	  through direct IIO reads. Requires the stock V02.00.06 logger layout.

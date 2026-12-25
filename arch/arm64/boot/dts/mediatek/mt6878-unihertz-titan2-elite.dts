@@ -417,6 +417,13 @@
 		line-name = "nfc-ven-sim-required";
 	};
 
+	als-ps-enable-hog {
+		gpio-hog;
+		gpios = <36 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "stk3a5x-enable";
+	};
+
 	aud_mtkaif_pins: aud-mtkaif-pins {
 		pins-mtkaif {
 			/* GPIO164 clk mosi, 166/167 data mosi, 170/171 data miso */
@@ -732,6 +739,7 @@
 };
 
 #include "mt6878-unihertz-titan2-elite-connsys.dtsi"
+#include "mt6878-unihertz-titan2-elite-sensors.dtsi"
 
 / {
 	/*
@@ -746,3 +754,4 @@
 		mediatek,md-adc-channel = <0x13>;
 	};
 };
+#include "mt6878-unihertz-titan2-elite-lk-v020006.dtsi"
