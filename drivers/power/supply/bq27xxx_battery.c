@@ -1895,6 +1895,17 @@ static bool bq27xxx_battery_is_full(struct bq27xxx_device_info *di, int flags)
 }
 
 /*
+ * The SH366100 sets its full flag from about 98 %. The flag alone doesn't say
+ * that the phone is on external power, so ask the charger. A gauge without a
+ * known supplier (-ENODEV) keeps the plain flag.
+ */
+static bool bq27xxx_battery_unplugged(struct bq27xxx_device_info *di)
+{
+	return di->chip == SH366100 && di->bat &&
+	       power_supply_am_i_supplied(di->bat) == 0;
+}
+
+/*
  * Return the battery average current in µA and the status
  * Note that current can be negative signed as well
  * Or 0 if something fails.
@@ -1942,7 +1953,9 @@ static int bq27xxx_battery_current_and_status(
 
 	if (val_status) {
 		if (bq27xxx_battery_is_full(di, flags))
-			val_status->intval = POWER_SUPPLY_STATUS_FULL;
+			val_status->intval = bq27xxx_battery_unplugged(di) ?
+					     POWER_SUPPLY_STATUS_DISCHARGING :
+					     POWER_SUPPLY_STATUS_FULL;
 		else if (curr > 0)
 			val_status->intval = POWER_SUPPLY_STATUS_CHARGING;
 		else if (curr < 0)
