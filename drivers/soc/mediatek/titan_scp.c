@@ -28,7 +28,7 @@ static int layout_set(const char *val, const struct kernel_param *kp)
 	char *next;
 	unsigned int i;
 
-	if (attempted || logger_ack)
+	if (IS_ENABLED(CONFIG_TITAN2E_SENSORS) || attempted || logger_ack)
 		return -EBUSY;
 	if (!val || strlen(val) > 64)
 		return -EINVAL;
@@ -58,7 +58,7 @@ static int logger_set(const char *val, const struct kernel_param *kp)
 {
 	bool requested;
 
-	if (attempted)
+	if (IS_ENABLED(CONFIG_TITAN2E_SENSORS) || attempted)
 		return -EBUSY;
 	if (!val || kstrtobool(val, &requested) ||
 	    (requested && !titan_log_layout_valid(logger.layout)))
@@ -579,8 +579,12 @@ static int wait_calibration(void)
 				return ret;
 			continue;
 		}
-		if (atomic_read(&phase) == ACK)
+		if (atomic_read(&phase) == ACK) {
+			if (IS_ENABLED(CONFIG_TITAN2E_SENSORS) &&
+			    (READ_ONCE(logger_mismatch) || !logger.captured || !logger.sent))
+				return -EPROTO;
 			return READ_ONCE(logger_ack) && !logger.sent ? -EPROTO : 0;
+		}
 	}
 }
 
@@ -701,6 +705,15 @@ static int titan_scp_set(const char *val, const struct kernel_param *kp)
 		enable = requested;
 		return 0;
 	}
+	if (IS_ENABLED(CONFIG_TITAN2E_SENSORS) && requested == 2) {
+		static const u32 stock_layout[] = { 0xdf60c, 0xdf608, 0xdf604, 0xc00 };
+
+		if (!of_machine_is_compatible("unihertz,titan2-elite"))
+			return -ENODEV;
+		attempted = true;
+		memcpy(logger.layout, stock_layout, sizeof(stock_layout));
+		logger_ack = true;
+	}
 	ret = titan_scp_validate();
 	if (ret)
 		return ret;
@@ -726,6 +739,11 @@ module_param_cb(enable, &titan_scp_ops, &enable, 0600);
 static int __init titan_scp_init(void)
 {
 	initialized = true;
+	if (IS_ENABLED(CONFIG_TITAN2E_SENSORS) &&
+	    of_machine_is_compatible("unihertz,titan2-elite")) {
+		enable = 0;
+		return titan_scp_set("2", NULL);
+	}
 	if (!enable)
 		return 0;
 	enable = 0;
