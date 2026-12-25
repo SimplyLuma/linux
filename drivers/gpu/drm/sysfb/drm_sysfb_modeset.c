@@ -18,10 +18,11 @@
 
 #include "drm_sysfb_helper.h"
 
-struct drm_display_mode drm_sysfb_mode(unsigned int width,
-				       unsigned int height,
-				       unsigned int width_mm,
-				       unsigned int height_mm)
+struct drm_display_mode drm_sysfb_mode_at(unsigned int width,
+					  unsigned int height,
+					  unsigned int width_mm,
+					  unsigned int height_mm,
+					  unsigned int refresh)
 {
 	/*
 	 * Assume a monitor resolution of 96 dpi to
@@ -34,11 +35,20 @@ struct drm_display_mode drm_sysfb_mode(unsigned int width,
 
 	{
 		const struct drm_display_mode mode = {
-			DRM_MODE_INIT(60, width, height, width_mm, height_mm)
+			DRM_MODE_INIT(refresh, width, height, width_mm, height_mm)
 		};
 
 		return mode;
 	}
+}
+EXPORT_SYMBOL(drm_sysfb_mode_at);
+
+struct drm_display_mode drm_sysfb_mode(unsigned int width,
+				       unsigned int height,
+				       unsigned int width_mm,
+				       unsigned int height_mm)
+{
+	return drm_sysfb_mode_at(width, height, width_mm, height_mm, 60);
 }
 EXPORT_SYMBOL(drm_sysfb_mode);
 
@@ -595,6 +605,7 @@ int drm_sysfb_connector_helper_get_modes(struct drm_connector *connector)
 {
 	struct drm_sysfb_device *sysfb = to_drm_sysfb_device(connector->dev);
 	const struct drm_edid *drm_edid;
+	unsigned int count, i;
 
 	if (sysfb->edid) {
 		drm_edid = drm_edid_read_custom(connector, drm_sysfb_get_edid_block, sysfb);
@@ -603,6 +614,18 @@ int drm_sysfb_connector_helper_get_modes(struct drm_connector *connector)
 	}
 
 	/* Return the fixed mode even with EDID */
-	return drm_connector_helper_get_modes_fixed(connector, &sysfb->fb_mode);
+	count = drm_connector_helper_get_modes_fixed(connector, &sysfb->fb_mode);
+
+	for (i = 0; i < sysfb->n_extra_modes; i++) {
+		struct drm_display_mode *mode = drm_mode_duplicate(connector->dev,
+								   &sysfb->extra_modes[i]);
+
+		if (!mode)
+			continue;
+		drm_mode_probed_add(connector, mode);
+		count++;
+	}
+
+	return count;
 }
 EXPORT_SYMBOL(drm_sysfb_connector_helper_get_modes);

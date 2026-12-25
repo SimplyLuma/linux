@@ -771,6 +771,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 	struct drm_device *dev;
 	int width, height, stride;
 	u16 width_mm = 0, height_mm = 0;
+	unsigned int refresh = 60;	/* Hz; the sysfb default */
 	struct device_node *panel_node;
 	const struct drm_format_info *format;
 	struct resource *res, *mem = NULL;
@@ -864,7 +865,44 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 		stride = pitch;
 	}
 
-	sysfb->fb_mode = drm_sysfb_mode(width, height, width_mm, height_mm);
+	/*
+	 * A framebuffer left by the bootloader behind a command-mode panel runs
+	 * at whatever the panel scans at; firmware has no way to describe that.
+	 * Let the DT state the rate so the mode carries it (a mode with an
+	 * unknown rate makes compositors fall back to 60 Hz pacing).
+	 */
+	if (!of_property_read_u32(of_node, "refresh-rate", &refresh))
+		drm_info(dev, "simplefb: %u Hz refresh rate\n", refresh);
+
+	sysfb->fb_mode = drm_sysfb_mode_at(width, height, width_mm, height_mm, refresh);
+
+	/*
+	 * A command-mode panel can change its rate, so list the other rates it
+	 * supports. The compositor then offers them and the panel driver picks
+	 * the one that was set.
+	 */
+	if (of_node) {
+		u32 rates[8];
+		int nrates, i;
+
+		nrates = of_property_read_variable_u32_array(of_node, "refresh-rates",
+							     rates, 1, ARRAY_SIZE(rates));
+		if (nrates > 0) {
+			sysfb->extra_modes = devm_kcalloc(dev->dev, nrates,
+							  sizeof(*sysfb->extra_modes),
+							  GFP_KERNEL);
+			if (!sysfb->extra_modes)
+				return ERR_PTR(-ENOMEM);
+			for (i = 0; i < nrates; i++) {
+				if (rates[i] == refresh)
+					continue;
+				sysfb->extra_modes[sysfb->n_extra_modes++] =
+					drm_sysfb_mode_at(width, height, width_mm, height_mm,
+							  rates[i]);
+			}
+		}
+	}
+
 	sysfb->fb_format = format;
 	sysfb->fb_pitch = stride;
 
