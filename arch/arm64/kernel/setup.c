@@ -32,6 +32,8 @@
 #include <linux/sched/task.h>
 #include <linux/scs.h>
 #include <linux/mm.h>
+#include <linux/io.h>
+#include <linux/libfdt.h>
 
 #include <asm/acpi.h>
 #include <asm/fixmap.h>
@@ -167,11 +169,111 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+#ifdef CONFIG_LUMA_EMBEDDED_DTB_HANDOFF
+/* Keep the incoming blob private; import only validated native properties. */
+#include "luma_embedded_fdt.h"
+#include <linux/luma_bootloader_fdt.h>
+extern const u8 __luma_embedded_dtb_start[];
+static const void *luma_bootloader_fdt_virtual __initdata;
+static phys_addr_t luma_bootloader_fdt_phys;
+static int luma_bootloader_fdt_size;
+
+/* Before device_initcall: the Wi-Fi platform glue reads the address and board
+ * info when it initialises (bcmdhd's dhd_wlan_init is a device_initcall). */
+static int __init luma_bootloader_fdt_import(void)
+{
+	void *blob;
+	int ret;
+
+	if (!luma_bootloader_fdt_size)
+		return 0;
+	blob = memremap(luma_bootloader_fdt_phys, luma_bootloader_fdt_size,
+			MEMREMAP_WB);
+	if (!blob)
+		return -ENOMEM;
+	ret = luma_import_wlan_address(blob);
+	if (ret)
+		pr_warn("Luma: provisioned WLAN address unavailable (%d)\n", ret);
+	ret = luma_import_bluetooth_address(blob);
+	if (ret)
+		pr_warn("Luma: provisioned Bluetooth address unavailable (%d)\n", ret);
+	ret = luma_import_board_info(blob);
+	if (ret >= 0)
+		pr_info("Luma: imported %d board-info properties\n", ret);
+	memunmap(blob);
+	return 0;
+}
+subsys_initcall(luma_bootloader_fdt_import);
+
+/*
+ * Per-unit values (the modem's IMEIs) stay in the bootloader blob: a driver
+ * reads one straight into its own buffer, and nothing is added to the live
+ * DT, sysfs or the log.
+ */
+int luma_bootloader_fdt_read_prop(const char *path, const char *name,
+				  void *buf, size_t size)
+{
+	const void *val;
+	void *blob;
+	int node, len;
+
+	if (!luma_bootloader_fdt_size)
+		return -ENODEV;
+	blob = memremap(luma_bootloader_fdt_phys, luma_bootloader_fdt_size,
+			MEMREMAP_WB);
+	if (!blob)
+		return -ENOMEM;
+	len = -ENOENT;
+	if (fdt_check_header(blob) == 0 &&
+	    fdt_totalsize(blob) <= luma_bootloader_fdt_size) {
+		node = fdt_path_offset(blob, path);
+		val = node >= 0 ? fdt_getprop(blob, node, name, &len) : NULL;
+		if (val && len >= 0)
+			memcpy(buf, val, min_t(size_t, len, size));
+		else
+			len = -ENOENT;
+	}
+	memunmap(blob);
+	return len;
+}
+EXPORT_SYMBOL_GPL(luma_bootloader_fdt_read_prop);
+
+#endif
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
-	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
+	void *dt_virt;
 	const char *name;
+
+#ifdef CONFIG_LUMA_EMBEDDED_DTB_HANDOFF
+	/*
+	 * One kernel boots every Luma board, so the embedded DT replaces the
+	 * incoming one only on the board it was built for: the bootloader's
+	 * root node must be compatible with LUMA_EMBEDDED_DTB_MATCH. Every
+	 * other board keeps its own FDT.
+	 */
+	if (dt_phys && CONFIG_LUMA_EMBEDDED_DTB_MATCH[0] != '\0') {
+		int original_size = 0;
+		/* Never replace a live physical mapping in the native FIX_FDT slot. */
+		void *original = fixmap_remap_luma_fdt(dt_phys, &original_size,
+						    PAGE_KERNEL_RO);
+
+		if (original && original_size >= sizeof(struct fdt_header) &&
+		    original_size <= SZ_2M &&
+		    !fdt_node_check_compatible(original, 0,
+					       CONFIG_LUMA_EMBEDDED_DTB_MATCH)) {
+			luma_bootloader_fdt_virtual = original;
+			memblock_reserve(dt_phys, original_size);
+			luma_bootloader_fdt_phys = dt_phys;
+			luma_bootloader_fdt_size = original_size;
+			dt_phys = __pa_symbol(__luma_embedded_dtb_start);
+			pr_info("Luma: %s board, using the embedded DT (bootloader FDT %d bytes reserved)\n",
+				CONFIG_LUMA_EMBEDDED_DTB_MATCH, original_size);
+		}
+	}
+#endif
+	dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
@@ -290,6 +392,12 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	early_ioremap_init();
 
 	setup_machine_fdt(__fdt_pointer);
+#ifdef CONFIG_LUMA_EMBEDDED_DTB_HANDOFF
+	if (luma_bootloader_fdt_virtual) {
+		luma_import_memory(luma_bootloader_fdt_virtual);
+		luma_reserve_firmware(luma_bootloader_fdt_virtual);
+	}
+#endif
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
@@ -338,8 +446,14 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	/* Parse the ACPI tables for possible boot-time configuration */
 	acpi_boot_table_init();
 
-	if (acpi_disabled)
-		unflatten_device_tree();
+	if (acpi_disabled) {
+		/* The embedded DT lives in init memory: copy it out. */
+		if (IS_ENABLED(CONFIG_LUMA_EMBEDDED_DTB_HANDOFF) &&
+		    luma_bootloader_fdt_virtual)
+			unflatten_and_copy_device_tree();
+		else
+			unflatten_device_tree();
+	}
 
 	bootmem_init();
 
