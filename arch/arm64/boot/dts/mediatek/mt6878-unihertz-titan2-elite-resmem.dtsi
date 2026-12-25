@@ -83,6 +83,9 @@
 		no-map;
 	};
 	/*
+	 * The kernel moves nodes with unihertz,lk-region to where the bootloader
+	 * has that carve-out; the addresses here are those of V02.00.05/06.
+	 *
 	 * GPUEB gpufreq shared memory (handed to the EB with CMD_INIT_SHARED_MEM).
 	 * MUST be the base the bootloader gives GPUEB: stock V02.00.05/06 LK
 	 * reserves me_GPUEB_SHARED at 0x7e8f0000 (0x150000), unlike the old
@@ -92,6 +95,7 @@
 	 */
 	gpueb_shared_memory: memory@7e8f0000 {
 		reg = <0x0 0x7e8f0000 0x0 0x4000>;
+		unihertz,lk-region = "me_GPUEB_SHARED";
 		no-map;
 	};
 	titan-me-gpueb-shared@7e8f4000 {

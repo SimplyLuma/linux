@@ -55,6 +55,8 @@
 #include <asm/xen/hypervisor.h>
 #include <asm/mmu_context.h>
 
+#include "titan2e_lk.h"
+
 static int num_standard_resources;
 static struct resource *standard_resources;
 
@@ -175,6 +177,8 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
+	if (IS_ENABLED(CONFIG_TITAN2E_BUILTIN_DTB))
+		titan2e_lk_fixup(dt_virt);
 
 	/*
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
@@ -290,13 +294,11 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	early_ioremap_init();
 
 #ifdef CONFIG_TITAN2E_BUILTIN_DTB
-	{
-		extern const char titan2e_dtb[];
-
-		__fdt_pointer = __pa_symbol(titan2e_dtb);
-	}
+	titan2e_lk_read(__fdt_pointer);
+	__fdt_pointer = __pa_symbol(titan2e_dtb);
 #endif
 	setup_machine_fdt(__fdt_pointer);
+	titan2e_lk_reserve();
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the

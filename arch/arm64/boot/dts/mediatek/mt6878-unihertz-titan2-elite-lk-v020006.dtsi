@@ -100,6 +100,7 @@
 		};
 		lk-reserve-memory-scp-share@8f000000 {
 			reg = <0x0 0x8f000000 0x0 0x003a0000>;
+			unihertz,lk-region = "reserve-memory-scp_share";
 			no-map;
 		};
 		lk-apu-sapu-apurvgzctrlshm@8f600000 {
@@ -124,6 +125,7 @@
 		};
 		lk-scp-reserved@b8000000 {
 			reg = <0x0 0xb8000000 0x0 0x02300000>;
+			unihertz,lk-region = "SCP-reserved";
 			no-map;
 		};
 		lk-me-vcp-reserved@bf600000 {

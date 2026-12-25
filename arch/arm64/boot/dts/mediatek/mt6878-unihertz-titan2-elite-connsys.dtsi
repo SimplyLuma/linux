@@ -14,6 +14,7 @@
 
 &{/reserved-memory/titan-shared-dma-pool-wifi-reserve-memory-dma@8ab00000} {
 	compatible = "shared-dma-pool";
+	unihertz,lk-region = "shared-dma-pool_wifi-reserve-memory_dma";
 };
 
 / {
@@ -69,6 +70,7 @@
 		      <0 0x1c001000 0 0xfd0>, <0 0x1c00a000 0 0x51c>,
 		      <0 0x1803c000 0 0x34>, <0 0x1803e000 0 0x34>;
 		emi-addr = /bits/ 64 <0x89e00000>;
+		unihertz,lk-region = "consys_emi_reserved";
 		emi-size = <0xc00000>;
 		ro-bt-emi-size = <0x2e0000>;
 		ro-gps-emi-size = <0xa0000>;
