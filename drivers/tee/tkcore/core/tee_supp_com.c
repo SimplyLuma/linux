@@ -13,6 +13,7 @@
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/device.h>
+#include <linux/dma-buf.h>
 
 #include <linux/tee_tkcore.h>
 #include "tee_shm.h"
@@ -30,10 +31,15 @@ static void tee_supp_finish(struct tee_rpc *rpc, enum teec_rpc_result res)
  * Pass a request of the TEE to the helper and wait for the reply. The TEE
  * call that made the request goes on in any case; when there is no reply, the
  * TEE gets an error.
+ *
+ * When the reply brings a TA, the caller gets a reference to its buffer in
+ * @ta, and has to keep it until the TEE has finished with the buffer.
  */
-static enum teec_rpc_result tee_supp_invoke(struct tee_rpc *rpc,
-					    struct tee_rpc_invoke *inv)
+enum teec_rpc_result tee_supp_invoke(struct tee *tee,
+				     struct tee_rpc_invoke *inv,
+				     struct dma_buf **ta)
 {
+	struct tee_rpc *rpc = tee->rpc;
 	enum teec_rpc_result res = TEEC_RPC_FAIL;
 
 	if (mutex_lock_killable(&rpc->request_mutex))
@@ -66,19 +72,22 @@ static enum teec_rpc_result tee_supp_invoke(struct tee_rpc *rpc,
 
 	mutex_lock(&rpc->lock);
 	res = rpc->res;
-	if (res == TEEC_RPC_OK)
+	if (res == TEEC_RPC_OK) {
 		*inv = rpc->reply;
+		*ta = rpc->ta;
+		rpc->ta = NULL;
+	}
 out:
 	mutex_unlock(&rpc->lock);
 	mutex_unlock(&rpc->request_mutex);
 
 	return res;
 }
+EXPORT_SYMBOL(tee_supp_invoke);
 
 enum teec_rpc_result tee_supp_cmd(struct tee *tee,
 			uint32_t id, void *data, size_t datalen)
 {
-	struct tee_rpc *rpc = tee->rpc;
 	enum teec_rpc_result res = TEEC_RPC_FAIL;
 	size_t size;
 
@@ -114,10 +123,6 @@ enum teec_rpc_result tee_supp_cmd(struct tee *tee,
 			res = TEEC_RPC_OK;
 			break;
 		}
-	case TEE_RPC_ICMD_INVOKE:
-		if (datalen == sizeof(struct tee_rpc_invoke))
-			res = tee_supp_invoke(rpc, data);
-		break;
 	default:
 		/* not supported */
 		break;
@@ -182,8 +187,13 @@ ssize_t tee_supp_read(struct file *filp, char __user *buffer,
 	return len;
 }
 
-/* Turn an address in one of our buffers into what the TEE understands */
-static int tee_supp_translate_buffer(struct tee *tee, struct tee_rpc_cmd *cmd)
+/*
+ * Turn an address in one of our buffers into what the TEE understands. With
+ * @keep, take a reference to the buffer: the mapping and the descriptor of the
+ * helper are gone when it dies.
+ */
+static int tee_supp_translate_buffer(struct tee *tee, struct tee_rpc_cmd *cmd,
+				     struct dma_buf **keep)
 {
 	unsigned long addr = (unsigned long) cmd->buffer;
 	struct vm_area_struct *vma;
@@ -199,6 +209,10 @@ static int tee_supp_translate_buffer(struct tee *tee, struct tee_rpc_cmd *cmd)
 	    cmd->size <= shm->size_alloc - offset) {
 		cmd->buffer = (void *) (unsigned long)
 			(shm->static_shm.paddr + offset);
+		if (keep) {
+			*keep = vma->vm_file->private_data;
+			get_dma_buf(*keep);
+		}
 		ret = 0;
 	}
 
@@ -210,10 +224,15 @@ static int tee_supp_translate_buffer(struct tee *tee, struct tee_rpc_cmd *cmd)
 /*
  * Check the reply against the request, which tells what is a buffer. The
  * helper leaves the address out when it does not hand over a new buffer.
+ *
+ * The TEE reads a TA from the buffer of the helper after the reply. It only
+ * does so when the result is a success.
  */
 static int tee_supp_translate(struct tee *tee, struct tee_rpc_invoke *reply)
 {
-	const struct tee_rpc_invoke *request = &tee->rpc->request;
+	struct tee_rpc *rpc = tee->rpc;
+	const struct tee_rpc_invoke *request = &rpc->request;
+	bool ta = request->cmd == TEE_RPC_LOAD_TA && reply->res == TEEC_SUCCESS;
 	uint32_t i;
 	int ret;
 
@@ -227,7 +246,11 @@ static int tee_supp_translate(struct tee *tee, struct tee_rpc_invoke *reply)
 			/* a named buffer; the TEE keeps the one it has */
 			cmd->buffer = request->cmds[i].buffer;
 		} else if (cmd->buffer) {
-			ret = tee_supp_translate_buffer(tee, cmd);
+			/* the TEE left the address empty for the new one */
+			bool keep = ta && !request->cmds[i].buffer && !rpc->ta;
+
+			ret = tee_supp_translate_buffer(tee, cmd,
+							keep ? &rpc->ta : NULL);
 			if (ret)
 				return ret;
 		}
@@ -265,6 +288,10 @@ ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
 
 	if (!ret)
 		rpc->reply = reply;
+	if (ret && rpc->ta) {
+		dma_buf_put(rpc->ta);
+		rpc->ta = NULL;
+	}
 	tee_supp_finish(rpc, ret ? TEEC_RPC_FAIL : TEEC_RPC_OK);
 
 	return ret ?: length;

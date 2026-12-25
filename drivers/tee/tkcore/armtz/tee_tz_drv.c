@@ -14,6 +14,7 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/delay.h>
+#include <linux/dma-buf.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/init.h>
@@ -182,16 +183,38 @@ bad:
 	arg->ret = TEEC_ERROR_BAD_PARAMETERS;
 }
 
+/*
+ * The TEE reads a TA out of the helper's buffer, copies what it needs, and
+ * then says so with TEE_RPC_FREE_TA, in the same call. Until then the buffer
+ * must not be used for anything else, even if the helper is gone. So the call
+ * holds a reference to it.
+ */
+static void tee_put_ta(struct invoke_tee_response *resp)
+{
+	if (resp->ta)
+		dma_buf_put(resp->ta);
+	resp->ta = NULL;
+}
+
 static void handle_rpc_func_cmd_to_supplicant(struct tee_tz *ptee,
-		struct teesmc_arg *arg)
+		struct invoke_tee_response *resp, struct teesmc_arg *arg)
 {
 	struct teesmc_param *params;
 	struct tee_rpc_invoke inv;
+	struct dma_buf *ta = NULL;
 	size_t n;
 	uint32_t ret;
 
 	if (arg->num_params > TEE_RPC_BUFFER_NUMBER) {
 		arg->ret = TEEC_ERROR_GENERIC;
+		return;
+	}
+
+	if (arg->cmd == TEE_RPC_FREE_TA) {
+		tee_put_ta(resp);
+	} else if (arg->cmd == TEE_RPC_LOAD_TA && resp->ta) {
+		/* The TEE loads one TA after the other */
+		arg->ret = TEEC_ERROR_BUSY;
 		return;
 	}
 
@@ -238,8 +261,9 @@ static void handle_rpc_func_cmd_to_supplicant(struct tee_tz *ptee,
 		}
 	}
 
-	ret = tee_supp_cmd(ptee->tee, TEE_RPC_ICMD_INVOKE,
-			   &inv, sizeof(inv));
+	ret = tee_supp_invoke(ptee->tee, &inv, &ta);
+	if (ta)
+		resp->ta = ta;
 	arg->ret = ret == TEEC_RPC_OK ? inv.res : TEEC_ERROR_COMMUNICATION;
 
 	for (n = 0; n < arg->num_params; n++) {
@@ -280,8 +304,10 @@ static void handle_clkmgr_cmd(struct tee_tz *ptee __always_unused,
 	arg->ret = tee_clkmgr_handle(params[0].u.value.a, params[0].u.value.b);
 }
 
-static void handle_rpc_func_cmd(struct tee_tz *ptee, unsigned long parg)
+static void handle_rpc_func_cmd(struct tee_tz *ptee,
+				struct invoke_tee_response *resp)
 {
+	unsigned long parg = resp->a1;
 	struct teesmc_arg *arg;
 
 	// at the most 2 params come with RPC
@@ -306,7 +332,7 @@ static void handle_rpc_func_cmd(struct tee_tz *ptee, unsigned long parg)
 		handle_clkmgr_cmd(ptee, arg);
 		break;
 	default:
-		handle_rpc_func_cmd_to_supplicant(ptee, arg);
+		handle_rpc_func_cmd_to_supplicant(ptee, resp, arg);
 	}
 }
 
@@ -384,7 +410,7 @@ void handle_rpc(struct tee_tz *ptee, struct invoke_tee_response *resp)
 		handle_rpc_free(ptee, shm);
 		break;
 	case TEESMC_RPC_FUNC_CMD:
-		handle_rpc_func_cmd(ptee, resp->a1);
+		handle_rpc_func_cmd(ptee, resp);
 		break;
 	case TEESMC_TKCORE_RPC_FLUSH_TEE_LOG:
 		resp->a1 = handle_rpc_notify_tee_log(resp->a1);
@@ -455,6 +481,10 @@ static bool call_tee(struct tee_tz *ptee,
 		handle_rpc(ptee, &tee_req_resp);
 		fid = rpc_ret_fid;
 	}
+
+	/* Better lose the memory than let the TEE read something else in it */
+	if (tee_req_resp.ta)
+		pr_err("the TEE has not given back a TA, its memory stays allocated\n");
 
 	ret = tee_req_resp.a0;
 	if (ret == TEESMC_RETURN_ERESUME) {
@@ -1388,6 +1418,7 @@ static struct ffa_driver tkcore_ffa_driver = {
 
 module_ffa_driver(tkcore_ffa_driver);
 
+MODULE_IMPORT_NS("DMA_BUF");
 MODULE_AUTHOR("TrustKernel");
 MODULE_DESCRIPTION("TrustKernel TKCore TZ driver");
 MODULE_VERSION("1.0");

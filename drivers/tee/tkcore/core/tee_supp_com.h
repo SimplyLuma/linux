@@ -9,7 +9,6 @@
 
 #define TEE_RPC_ICMD_ALLOCATE	0x1001
 #define TEE_RPC_ICMD_FREE		0x1002
-#define TEE_RPC_ICMD_INVOKE		0x1003
 
 #define TEE_RPC_NBR_BUFF		1
 #define TEE_RPC_DATA_SIZE		64
@@ -28,6 +27,7 @@
 #define TEE_RPC_SHM_NAME(id)	(((id) & 0x3FFU) << 21)
 
 #define TEE_RPC_LOAD_TA		0x10000001
+#define TEE_RPC_FREE_TA		0x10000009
 
 #define TEE_RPC_RPMB_CMD	0x1000000A
 
@@ -110,12 +110,14 @@ struct tee_rpc {
 	enum tee_rpc_state state;
 	struct tee_rpc_invoke request;
 	struct tee_rpc_invoke reply;
+	struct dma_buf *ta; /* the TA that came with the reply */
 	enum teec_rpc_result res;
 
 	wait_queue_head_t posted;
 	struct completion done;
 };
 
+struct dma_buf;
 struct tee;
 
 int tee_supp_init(struct tee *tee);
@@ -126,6 +128,10 @@ void tee_supp_detach(struct tee *tee);
 
 enum teec_rpc_result tee_supp_cmd(struct tee *tee,
 		uint32_t id, void *data, size_t datalen);
+
+enum teec_rpc_result tee_supp_invoke(struct tee *tee,
+				     struct tee_rpc_invoke *inv,
+				     struct dma_buf **ta);
 
 ssize_t tee_supp_read(struct file *filp, char __user *buffer,
 		size_t length, loff_t *offset);

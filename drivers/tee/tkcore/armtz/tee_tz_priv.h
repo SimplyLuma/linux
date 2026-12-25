@@ -12,12 +12,17 @@
 #include "tee_wait_queue.h"
 #include "handle.h"
 
+struct dma_buf;
+
 struct invoke_tee_response {
 	unsigned long a0;
 	unsigned long a1;
 	unsigned long a2;
 	unsigned long a3;
 	unsigned long a4;
+
+	/* The TA that the TEE has got from the helper during this call */
+	struct dma_buf *ta;
 };
 
 struct tee_tz;
