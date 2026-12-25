@@ -36,8 +36,8 @@
 #define FTS_REG_FW_VER		0xa6
 
 #define FTS_MAX_POINTS		10
-#define FTS_POINT_LEN		6
-/* Data from register 0x01: a 4-byte header ([1] low nibble = point count), then 6 bytes per point. */
+#define FTS_POINT_LEN		8
+/* Data from register 0x01: a 4-byte header ([1] low nibble = point count), then 8 bytes per point. */
 #define FTS_HDR_POINTS		4
 #define FTS_DATA_LEN		(FTS_HDR_POINTS + FTS_POINT_LEN * FTS_MAX_POINTS)
 
