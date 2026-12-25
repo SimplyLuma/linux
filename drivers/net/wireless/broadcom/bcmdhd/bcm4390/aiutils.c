@@ -198,7 +198,7 @@ BCMATTACHFN(ai_scan)(si_t *sih, void *regs, uint devid)
 
 		br = FALSE;
 
-		/* Grok a component */
+		/* Parse a component */
 		cia = get_erom_ent(sih, &eromptr, ER_TAG, ER_CI);
 		if (cia == (ER_END | ER_VALID)) {
 			SI_VMSG(("Found END of erom after %d cores\n", sii->numcores));

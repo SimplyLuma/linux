@@ -3239,7 +3239,7 @@ static void s5xxx_online(struct s5xxx_modem *sm)
 		 readl(sm->msi + S5XXX_MSI_FLAG_CAFE), sm->irq_count);
 	/*
 	 * Runtime shared-mem control words vs the stock capture
-	 * (~/Documents/claude-cpif-capture.rst): stock healthy = ap2cp_msg 0x82,
+	 * (stock capture): stock healthy = ap2cp_msg 0x82,
 	 * cp2ap_msg 0x83, ap2cp_united 0x4000 (ds_det), cp2ap_united 0, cap ap
 	 * 0x3 / cp 0x7.  Any mismatch here is a static-shmem lead for the +123ms
 	 * self-reset; a full match means it's the dynamic bring-up we're missing.
