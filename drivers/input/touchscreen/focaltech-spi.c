@@ -37,8 +37,13 @@
 
 #define FTS_MAX_POINTS		10
 #define FTS_POINT_LEN		8
-/* Data from register 0x01: a 4-byte header ([1] low nibble = point count), then 8 bytes per point. */
+/*
+ * Data from register 0x01: a 4-byte header, then 8 bytes per point. Header
+ * byte 1 holds the point count (low nibble) and the kind of report (high
+ * nibble). What follows the last counted point is undefined.
+ */
 #define FTS_HDR_POINTS		4
+#define FTS_KIND_NONE		0xe	/* no touch data, contacts are unchanged */
 #define FTS_DATA_LEN		(FTS_HDR_POINTS + FTS_POINT_LEN * FTS_MAX_POINTS)
 
 #define FTS_EVENT_DOWN		0
@@ -125,9 +130,13 @@ static unsigned int fts_stretch(unsigned int v, unsigned int max, u32 lo, u32 hi
 static void fts_report(struct fts_spi *ts, const u8 *buf)
 {
 	struct input_dev *input = ts->input;
+	int count = min(buf[1] & 0x0f, FTS_MAX_POINTS);
 	int i;
 
-	for (i = 0; i < FTS_MAX_POINTS; i++) {
+	if (buf[1] >> 4 == FTS_KIND_NONE)
+		return;
+
+	for (i = 0; i < count; i++) {
 		const u8 *p = buf + FTS_HDR_POINTS + i * FTS_POINT_LEN;
 		unsigned int event = p[0] >> 6, id = p[2] >> 4;
 		unsigned int x = ((p[0] & 0x0f) << 8) | p[1];
@@ -153,7 +162,8 @@ static void fts_report(struct fts_spi *ts, const u8 *buf)
 				ts->edge_margin[1], ts->edge_margin[3]);
 		input_report_abs(input, ABS_MT_POSITION_X, x);
 		input_report_abs(input, ABS_MT_POSITION_Y, y);
-		input_report_abs(input, ABS_MT_PRESSURE, p[4] ? p[4] : 0x3f);
+		/* p[4] is the fraction of the position; there is no pressure. */
+		input_report_abs(input, ABS_MT_PRESSURE, 0x3f);
 		input_report_abs(input, ABS_MT_TOUCH_MAJOR, p[5] >> 4);
 	}
 	input_mt_sync_frame(input);
