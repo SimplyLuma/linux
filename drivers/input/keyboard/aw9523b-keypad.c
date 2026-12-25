@@ -42,12 +42,16 @@
 
 #define AW9523_MAX_LAYER_KEYS	4
 #define AW9523_MAX_LAYER_MAP	64
+#define AW9523_LAYER_CTRL		BIT(17)
 #define AW9523_LAYER_SHIFT	BIT(16)	/* linux,layer-keymap: send with Shift held */
+#define AW9523_LAYER_FLAGS	(AW9523_LAYER_SHIFT | AW9523_LAYER_CTRL)
 #define AW9523_DOUBLE_TAP_MS	400
 
 struct aw9523b_keypad {
 	struct i2c_client *client;
 	struct input_dev *input;
+	unsigned int fn_held;
+	u16 refs[KEY_CNT];	/* shared outputs, including synthetic modifiers */
 	struct mutex lock; /* serialize key scans */
 	struct delayed_work rescan;
 	bool suspended;
@@ -127,6 +131,59 @@ static u32 aw9523b_layer_code(struct aw9523b_keypad *kp, unsigned short keycode)
 	return keycode;
 }
 
+static bool fn_navigation;
+module_param(fn_navigation, bool, 0644);
+MODULE_PARM_DESC(fn_navigation, "Use Fn for navigation and shortcuts, Alt for symbols");
+
+static u32 aw9523b_fn(unsigned short key)
+{
+	static const u16 map[] = {
+		[KEY_W] = KEY_UP, [KEY_A] = KEY_LEFT,
+		[KEY_S] = KEY_DOWN, [KEY_D] = KEY_RIGHT,
+		[KEY_Q] = KEY_ESC, [KEY_E] = KEY_TAB, [KEY_SPACE] = KEY_TAB,
+		[KEY_BACKSPACE] = KEY_DELETE,
+		[KEY_U] = KEY_HOME, [KEY_O] = KEY_END,
+		[KEY_Y] = KEY_PAGEUP, [KEY_H] = KEY_PAGEDOWN,
+		[KEY_T] = KEY_LEFTBRACE, [KEY_G] = KEY_RIGHTBRACE,
+		[KEY_B] = KEY_BACKSLASH, [KEY_N] = KEY_GRAVE,
+		[KEY_M] = KEY_SEMICOLON, [KEY_P] = KEY_EQUAL,
+	};
+
+	if (key < ARRAY_SIZE(map) && map[key])
+		return map[key];
+	if ((key >= KEY_Q && key <= KEY_P) ||
+	    (key >= KEY_A && key <= KEY_L) ||
+	    (key >= KEY_Z && key <= KEY_M))
+		return AW9523_LAYER_CTRL | key;
+	return key;
+}
+
+/* Several physical keys can share a synthetic modifier or output key. */
+static void aw9523b_send(struct aw9523b_keypad *kp, unsigned short key, bool down)
+{
+	if (!key || key > KEY_MAX)
+		return;
+	if (down) {
+		if (!kp->refs[key]++)
+			input_report_key(kp->input, key, 1);
+	} else if (kp->refs[key] && !--kp->refs[key]) {
+		input_report_key(kp->input, key, 0);
+	}
+}
+
+static u32 aw9523b_output(struct aw9523b_keypad *kp, unsigned short key)
+{
+	if (key == KEY_LEFTSHIFT || key == KEY_RIGHTSHIFT)
+		return key;
+	if (kp->fn_held && kp->layer_held)
+		return AW9523_LAYER_CTRL | key;
+	if (kp->fn_held)
+		return aw9523b_fn(key);
+	if (kp->layer_held)
+		return aw9523b_layer_code(kp, key);
+	return key;
+}
+
 /*
  * Report one key. A layer key only switches the layer; another key sends its
  * layer symbol while one is held. A release always ends what its press sent,
@@ -137,6 +194,21 @@ static void aw9523b_report(struct aw9523b_keypad *kp, unsigned int code, bool do
 	struct input_dev *input = kp->input;
 	unsigned short keycode = kp->keycodes[code];
 	u32 out;
+
+	/*
+	 * Without fn_navigation Fn is what the device tree makes of it. How it
+	 * was pressed decides its release: the parameter may change in between.
+	 */
+	if (keycode == KEY_FN) {
+		if (down && READ_ONCE(fn_navigation)) {
+			kp->fn_held++;
+			return;
+		}
+		if (!down && kp->fn_held && !kp->sent[code]) {
+			kp->fn_held--;
+			return;
+		}
+	}
 
 	if (aw9523b_is_layer_key(kp, keycode)) {
 		if (down)
@@ -165,17 +237,21 @@ static void aw9523b_report(struct aw9523b_keypad *kp, unsigned int code, bool do
 	}
 
 	if (down) {
-		out = kp->layer_held ? aw9523b_layer_code(kp, keycode) : keycode;
+		out = aw9523b_output(kp, keycode);
 		kp->sent[code] = out;
+		if (out & AW9523_LAYER_CTRL)
+			aw9523b_send(kp, KEY_LEFTCTRL, true);
 		if (out & AW9523_LAYER_SHIFT)
-			input_report_key(input, KEY_LEFTSHIFT, 1);
-		input_report_key(input, out & ~AW9523_LAYER_SHIFT, 1);
+			aw9523b_send(kp, KEY_LEFTSHIFT, true);
+		aw9523b_send(kp, out & ~AW9523_LAYER_FLAGS, true);
 	} else {
-		out = kp->sent[code] ? kp->sent[code] : keycode;
+		out = kp->sent[code];
 		kp->sent[code] = 0;
-		input_report_key(input, out & ~AW9523_LAYER_SHIFT, 0);
+		aw9523b_send(kp, out & ~AW9523_LAYER_FLAGS, false);
 		if (out & AW9523_LAYER_SHIFT)
-			input_report_key(input, KEY_LEFTSHIFT, 0);
+			aw9523b_send(kp, KEY_LEFTSHIFT, false);
+		if (out & AW9523_LAYER_CTRL)
+			aw9523b_send(kp, KEY_LEFTCTRL, false);
 	}
 }
 
@@ -210,15 +286,56 @@ static int aw9523b_parse_layer(struct aw9523b_keypad *kp, struct device *dev)
 	return 0;
 }
 
-static void aw9523b_set_caps_capability(struct aw9523b_keypad *kp)
+static void aw9523b_set_extra_keys(struct aw9523b_keypad *kp)
 {
-	input_set_capability(kp->input, EV_KEY, KEY_CAPSLOCK);
+	static const unsigned short extra[] = {
+		KEY_CAPSLOCK, KEY_LEFTCTRL, KEY_ESC, KEY_TAB, KEY_DELETE,
+		KEY_HOME, KEY_END, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
+		KEY_PAGEUP, KEY_PAGEDOWN, KEY_LEFTBRACE, KEY_RIGHTBRACE,
+		KEY_BACKSLASH, KEY_GRAVE, KEY_SEMICOLON, KEY_EQUAL,
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(extra); i++)
+		input_set_capability(kp->input, EV_KEY, extra[i]);
+}
+
+/*
+ * Resolve each snapshot independently of electrical column order.
+ * End previous chords before new ones, pressing modifiers first and
+ * releasing them last. A held key keeps its original output on release.
+ */
+static void aw9523b_apply(struct aw9523b_keypad *kp, u16 *next)
+{
+	for (int pass = 0; pass < 4; pass++) {
+		for (unsigned int c = 0; c < kp->ncols; c++) {
+			u16 changed = next[c] ^ kp->state[c];
+
+			while (changed) {
+				unsigned int r = __ffs(changed);
+				unsigned int code = MATRIX_SCAN_CODE(r, c,
+							     get_count_order(AW9523_MAX_COLS));
+				unsigned short key = kp->keycodes[code];
+				bool down = next[c] & BIT(r);
+				bool mod = key == KEY_LEFTSHIFT || key == KEY_RIGHTSHIFT ||
+					   key == KEY_FN || aw9523b_is_layer_key(kp, key);
+				int order = down ? 3 - mod : mod;
+
+				changed &= changed - 1;
+				if (order != pass)
+					continue;
+				input_event(kp->input, EV_MSC, MSC_SCAN, code);
+				aw9523b_report(kp, code, down);
+			}
+		}
+	}
+	memcpy(kp->state, next, kp->ncols * sizeof(*next));
+	input_sync(kp->input);
 }
 
 /* Return true while the matrix may still contain a pressed key. */
 static bool aw9523b_scan_locked(struct aw9523b_keypad *kp)
 {
-	struct input_dev *input = kp->input;
+	u16 next[AW9523_MAX_COLS] = {};
 	unsigned int c, r;
 	u16 in, rows, active = 0;
 	int ret, restore;
@@ -240,20 +357,10 @@ static bool aw9523b_scan_locked(struct aw9523b_keypad *kp)
 			if (!(in & BIT(kp->row_bit[r])))
 				rows |= BIT(r);
 		active |= rows;
-
-		for (r = 0; r < kp->nrows; r++) {
-			bool down = rows & BIT(r);
-			unsigned int code;
-
-			if (down == !!(kp->state[c] & BIT(r)))
-				continue;
-			code = MATRIX_SCAN_CODE(r, c, get_count_order(AW9523_MAX_COLS));
-			input_event(input, EV_MSC, MSC_SCAN, code);
-			aw9523b_report(kp, code, down);
-		}
-		kp->state[c] = rows;
+		next[c] = rows;
 	}
-	input_sync(input);
+	if (!ret)
+		aw9523b_apply(kp, next);
 
 	/* Also catch a press after its column was sampled but before rearming. */
 	restore = aw9523b_drive(kp, -1);
@@ -401,7 +508,7 @@ static int aw9523b_probe(struct i2c_client *client)
 	ret = aw9523b_parse_layer(kp, dev);
 	if (ret)
 		return ret;
-	aw9523b_set_caps_capability(kp);
+	aw9523b_set_extra_keys(kp);
 
 	if (client->irq <= 0) {
 		ret = input_setup_polling(input, aw9523b_poll);
