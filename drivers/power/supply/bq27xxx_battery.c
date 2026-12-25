@@ -413,6 +413,27 @@ static u8
 #define bq27542_regs bq27541_regs
 #define bq27546_regs bq27541_regs
 #define bq27742_regs bq27541_regs
+	sh366100_regs[BQ27XXX_REG_MAX] = {
+		[BQ27XXX_REG_CTRL] = 0x00,
+		[BQ27XXX_REG_TEMP] = 0x06,
+		[BQ27XXX_REG_INT_TEMP] = 0x28,
+		[BQ27XXX_REG_VOLT] = 0x08,
+		[BQ27XXX_REG_AI] = 0x14,
+		[BQ27XXX_REG_FLAGS] = 0x0a,
+		[BQ27XXX_REG_TTE] = 0x16,
+		[BQ27XXX_REG_TTF] = 0x18,
+		[BQ27XXX_REG_TTES] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_TTECP] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_NAC] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_RC] = 0x10,
+		[BQ27XXX_REG_FCC] = 0x12,
+		[BQ27XXX_REG_CYCT] = 0x2a,
+		[BQ27XXX_REG_AE] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_SOC] = 0x2c,
+		[BQ27XXX_REG_DCAP] = 0x3c,
+		[BQ27XXX_REG_AP] = INVALID_REG_ADDR,
+		BQ27XXX_DM_REG_ROWS,
+	},
 	bq27545_regs[BQ27XXX_REG_MAX] = {
 		[BQ27XXX_REG_CTRL] = 0x00,
 		[BQ27XXX_REG_TEMP] = 0x06,
@@ -762,6 +783,25 @@ static enum power_supply_property bq27541_props[] = {
 	POWER_SUPPLY_PROP_MANUFACTURER,
 };
 #define bq27542_props bq27541_props
+
+static enum power_supply_property sh366100_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW,
+	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CHARGE_NOW,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_MANUFACTURER,
+};
 #define bq27546_props bq27541_props
 #define bq27742_props bq27541_props
 
@@ -939,6 +979,7 @@ static struct bq27xxx_dm_reg bq27500_dm_regs[] = {
 #define bq27530_dm_regs NULL
 #define bq27531_dm_regs NULL
 #define bq27541_dm_regs NULL
+#define sh366100_dm_regs NULL
 #define bq27542_dm_regs NULL
 #define bq27546_dm_regs NULL
 #define bq27742_dm_regs NULL
@@ -1056,6 +1097,7 @@ static struct {
 	[BQ34Z100]  = BQ27XXX_DATA(bq34z100,  0         , BQ27XXX_O_OTDC | BQ27XXX_O_SOC_SI | \
 							  BQ27XXX_O_HAS_CI | BQ27XXX_O_MUL_CHEM),
 	[BQ78Z100]  = BQ27XXX_DATA(bq78z100,  0         , BQ27Z561_O_BITS),
+	[SH366100]  = BQ27XXX_DATA(sh366100,  0         , BQ27Z561_O_BITS),
 };
 
 static DEFINE_MUTEX(bq27xxx_list_lock);
@@ -1853,6 +1895,17 @@ static bool bq27xxx_battery_is_full(struct bq27xxx_device_info *di, int flags)
 }
 
 /*
+ * The SH366100 sets its full flag from about 98 %. The flag alone doesn't say
+ * that the phone is on external power, so ask the charger. A gauge without a
+ * known supplier (-ENODEV) keeps the plain flag.
+ */
+static bool bq27xxx_battery_unplugged(struct bq27xxx_device_info *di)
+{
+	return di->chip == SH366100 && di->bat &&
+	       power_supply_am_i_supplied(di->bat) == 0;
+}
+
+/*
  * Return the battery average current in µA and the status
  * Note that current can be negative signed as well
  * Or 0 if something fails.
@@ -1900,7 +1953,9 @@ static int bq27xxx_battery_current_and_status(
 
 	if (val_status) {
 		if (bq27xxx_battery_is_full(di, flags))
-			val_status->intval = POWER_SUPPLY_STATUS_FULL;
+			val_status->intval = bq27xxx_battery_unplugged(di) ?
+					     POWER_SUPPLY_STATUS_DISCHARGING :
+					     POWER_SUPPLY_STATUS_FULL;
 		else if (curr > 0)
 			val_status->intval = POWER_SUPPLY_STATUS_CHARGING;
 		else if (curr < 0)
