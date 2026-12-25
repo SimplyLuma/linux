@@ -15,15 +15,18 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/iopoll.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/mutex.h>
 #include <linux/mfd/syscon.h>
 #include <linux/regmap.h>
+#include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/regulator/consumer.h>
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 #include <linux/usb/typec.h>
+#include <linux/usb/typec_dp.h>
 #include <linux/usb/typec_mux.h>
 
 /* Exynos USB PHY registers */
@@ -303,6 +306,135 @@
 #define EXYNOSAUTOV920_USB31DRD_PHY_CONFIG4	0x110
 #define PHY_CONFIG4_PIPE_RX0_SRIS_MODE_EN	BIT(2)
 
+/*
+ * Google Tensor (zuma/zumapro) Synopsys USB-DP combo PHY (SuperSpeed/pipe3).
+ *
+ * Same Synopsys IP and CR-para indirect-access block as exynosautov920 (the
+ * PHY_CR_PARA_CONx, PHY_RST_CTRL and PHY_CONFIG0 defines above are reused),
+ * but zuma boots the PHY in RAM mode (SRAM firmware load) and routes the lanes
+ * through a Type-C Aggregator (TCA), so it needs the additional registers
+ * below. Offsets and fields are taken verbatim from the downstream
+ * snps-usbdp-con-reg.h / snps-usbdp-tca-reg.h register maps. All of these
+ * (except the TCA and link CSR banks) are offsets into reg_pma (0x11130000).
+ */
+#define PHY_CR_PARA_CON1_PHY0_CR_PARA_RD_DATA	GENMASK(31, 16)
+#define PHY_CR_PARA_CON1_PHY0_CR_PARA_RD_EN	BIT(0)
+
+#define ZUMA_USBDP_PHY_CONFIG0_ANA_PWR_EN	BIT(1)
+#define ZUMA_USBDP_PHY_CONFIG0_ANA_PWR_STABLE	BIT(2)
+#define ZUMA_USBDP_PHY_CONFIG0_SS_MPLLA_SSC_EN	BIT(21)
+
+#define ZUMA_USBDP_PHY_CONFIG2			0x108
+/* PCS/PMA power-up enables (must be set or the PCS never boots its SRAM) */
+#define ZUMA_USBDP_PHY_CONFIG2_PMA_PWR_EN	BIT(19)
+#define ZUMA_USBDP_PHY_CONFIG2_PCS_PWR_EN	BIT(18)
+#define ZUMA_USBDP_PHY_CONFIG2_UPCS_PWR_EN	BIT(17)
+#define ZUMA_USBDP_PHY_CONFIG2_UPCS_PWR_STABLE	BIT(16)
+#define ZUMA_USBDP_PHY_CONFIG2_TEST_POWERDOWN	BIT(24)
+
+#define ZUMA_USBDP_PHY_SRAM_CON			0x110
+#define ZUMA_USBDP_PHY_SRAM_INIT_DONE		BIT(2)
+#define ZUMA_USBDP_PHY_SRAM_EXT_LD_DONE		BIT(1)
+#define ZUMA_USBDP_PHY_SRAM_BYPASS		BIT(0)
+
+#define ZUMA_USBDP_PHY_TCA_CONFIG		0x16c
+#define ZUMA_USBDP_PHY_TCA_CONFIG_FLIP_INVERT	BIT(2)
+
+#define ZUMA_USBDP_PHY_DP_AUX_CONFIG0		0x200
+#define ZUMA_USBDP_PHY_DP_AUX_CONFIG0_PWDNB	BIT(9)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG1		0x208
+#define ZUMA_USBDP_PHY_DP_CONFIG1_CP_PROP_GS	GENMASK(30, 24)
+#define ZUMA_USBDP_PHY_DP_CONFIG1_CP_PROP	GENMASK(22, 16)
+#define ZUMA_USBDP_PHY_DP_CONFIG1_CP_INT_GS	GENMASK(14, 8)
+#define ZUMA_USBDP_PHY_DP_CONFIG1_CP_INT	GENMASK(6, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG2		0x20c
+#define ZUMA_USBDP_PHY_DP_CONFIG2_FRACN_DEN	GENMASK(31, 16)
+#define ZUMA_USBDP_PHY_DP_CONFIG2_FRACN_EN	BIT(15)
+#define ZUMA_USBDP_PHY_DP_CONFIG2_FRACN_CFG_UPD	BIT(14)
+#define ZUMA_USBDP_PHY_DP_CONFIG2_DIV5_CLK_EN	BIT(0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG3		0x210
+#define ZUMA_USBDP_PHY_DP_CONFIG3_FRACN_REM	GENMASK(31, 16)
+#define ZUMA_USBDP_PHY_DP_CONFIG3_FRACN_QUOT	GENMASK(15, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG4		0x214
+#define ZUMA_USBDP_PHY_DP_CONFIG4_SSC_EN	BIT(17)
+#define ZUMA_USBDP_PHY_DP_CONFIG4_PMIX_EN	BIT(16)
+#define ZUMA_USBDP_PHY_DP_CONFIG4_MULTIPLIER	GENMASK(15, 4)
+#define ZUMA_USBDP_PHY_DP_CONFIG4_FREQ_VCO	GENMASK(1, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG5		0x218
+#define ZUMA_USBDP_PHY_DP_CONFIG5_SSC_PEAK	GENMASK(19, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG6		0x21c
+#define ZUMA_USBDP_PHY_DP_CONFIG6_SSC_STEPSIZE	GENMASK(20, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG7		0x220
+#define ZUMA_USBDP_PHY_DP_CONFIG7_REF_CLK_EN	BIT(8)
+#define ZUMA_USBDP_PHY_DP_CONFIG7_WORD_DIV2_EN	BIT(6)
+#define ZUMA_USBDP_PHY_DP_CONFIG7_V2I		GENMASK(5, 4)
+#define ZUMA_USBDP_PHY_DP_CONFIG7_TX_CLK_DIV	GENMASK(3, 1)
+#define ZUMA_USBDP_PHY_DP_CONFIG7_SSC_UP_SPREAD	BIT(0)
+
+/* Per-lane equaliser taps: 6 bits per lane, one byte apart. */
+#define ZUMA_USBDP_PHY_DP_CONFIG8		0x224	/* EQ_MAIN */
+#define ZUMA_USBDP_PHY_DP_CONFIG9		0x228	/* EQ_POST */
+#define ZUMA_USBDP_PHY_DP_CONFIG10		0x22c	/* EQ_PRE  */
+#define ZUMA_USBDP_PHY_DP_EQ_LANE		GENMASK(5, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG11		0x230
+#define ZUMA_USBDP_PHY_DP_CONFIG11_TX_PSTATE	GENMASK(11, 4)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG12		0x234
+#define ZUMA_USBDP_PHY_DP_CONFIG12_TX_ACK	GENMASK(19, 16)
+#define ZUMA_USBDP_PHY_DP_CONFIG12_TX_REQ	GENMASK(15, 12)
+#define ZUMA_USBDP_PHY_DP_CONFIG12_TX_MPLL_EN	GENMASK(11, 8)
+#define ZUMA_USBDP_PHY_DP_CONFIG12_TX_WIDTH	GENMASK(7, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG13		0x238
+#define ZUMA_USBDP_PHY_DP_CONFIG13_TX_RESET	GENMASK(7, 4)
+#define ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE	GENMASK(3, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG17		0x248
+#define ZUMA_USBDP_PHY_DP_CONFIG17_DCC_BYP_AC	GENMASK(3, 0)
+
+#define ZUMA_USBDP_PHY_DP_CONFIG19		0x250
+#define ZUMA_USBDP_PHY_DP_CONFIG19_DPALT_DIS_ACK BIT(1)
+
+/* TCA (Type-C Aggregator) block - second SS reg region (reg_tca, 0x11140000) */
+#define ZUMA_USBDP_TCA_INTR_EN			0x04
+#define TCA_INTR_EN_XA_TIMEOUT_EVT_EN		BIT(1)
+#define TCA_INTR_EN_XA_ACK_EVT_EN		BIT(0)
+#define ZUMA_USBDP_TCA_INTR_STS			0x08
+#define TCA_INTR_STS_XA_ACK_EVT			BIT(0)
+#define ZUMA_USBDP_TCA_GCFG			0x10
+#define TCA_GCFG_OP_MODE			GENMASK(1, 0)
+#define ZUMA_USBDP_TCA_TCPC			0x14
+#define TCA_TCPC_VALID				BIT(4)
+#define TCA_TCPC_LOW_POWER_EN			BIT(3)
+#define TCA_TCPC_CONNECTOR_ORIENTATION		BIT(2)
+#define TCA_TCPC_MUX_CONTROL			GENMASK(1, 0)
+#define ZUMA_USBDP_TCA_SYSMODE_CFG		0x18
+#define TCA_SYSMODE_CFG_TYPEC_DISABLE		BIT(3)
+#define TCA_SYSMODE_CFG_TYPEC_CONN_MODE		GENMASK(1, 0)
+#define ZUMA_USBDP_TCA_CTRLSYNCMODE_CFG0	0x20
+#define TCA_CTRLSYNCMODE_CFG0_AUTO_SAFE_STATE	BIT(16)
+#define ZUMA_USBDP_TCA_GEN_STATUS		0x34
+
+/* tcpc_mux_control values */
+#define ZUMA_TCA_MUX_NC				0
+#define ZUMA_TCA_MUX_USB31			1
+#define ZUMA_TCA_MUX_DP				2
+#define ZUMA_TCA_MUX_USB31_DP			3
+
+/* Link LCSR Gen2 Tx de-emphasis registers - offsets into reg_link (0x11210000) */
+#define ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH	0xd060
+#define ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_1	0xd064
+#define ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_2	0xd068
+#define ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_3	0xd06c
+
 /* Exynos9 - GS101 */
 #define EXYNOS850_DRD_SECPMACTL			0x48
 #define SECPMACTL_PMA_ROPLL_REF_CLK_SEL		GENMASK(13, 12)
@@ -488,6 +620,22 @@ struct exynos5_usbdrd_phy_drvdata {
 	u32 pmu_offset_usbdrd0_phy;
 	u32 pmu_offset_usbdrd0_phy_ss;
 	u32 pmu_offset_usbdrd1_phy;
+	/*
+	 * Harden link session-valid latching: bypass the link debounce filter
+	 * on the forced bvalid/vbusvalid and pulse the link soft-reset. Needed
+	 * on integrations driving an external eUSB2 repeater (e.g. zuma) where
+	 * session-valid is otherwise intermittently missed. Left off elsewhere
+	 * so other SoCs keep their existing link-init behaviour.
+	 */
+	bool link_session_quirk;
+	/*
+	 * Keep the PHY clock bulk enabled for the PHY's whole active life
+	 * (init..exit) instead of only across init(). The SuperSpeed USB-DP PMA
+	 * reference clock must keep running for the PLL to stay locked and feed
+	 * the pipe clock to the controller; gating it right after init (the
+	 * exynos2200 HS-only behaviour) leaves the SS link without a pipe clock.
+	 */
+	bool pipe3_clk_always_on;
 };
 
 /**
@@ -507,6 +655,8 @@ struct exynos5_usbdrd_phy_drvdata {
  *	       reference clocks' for SS and HS operations
  * @regulators: regulators for phy
  * @sw: TypeC orientation switch handle
+ * @mux: TypeC mode switch handle, driving the TCA lane mux
+ * @tca_mux: tcpc_mux_control value the mode switch last asked for
  * @orientation: TypeC connector orientation - normal or flipped
  */
 struct exynos5_usbdrd_phy {
@@ -514,6 +664,9 @@ struct exynos5_usbdrd_phy {
 	void __iomem *reg_phy;
 	void __iomem *reg_pcs;
 	void __iomem *reg_pma;
+	/* zuma SS combo PHY: TCA block and (shared) USB31DRD link CSRs */
+	void __iomem *reg_tca;
+	void __iomem *reg_link;
 	struct clk_bulk_data *clks;
 	struct clk_bulk_data *core_clks;
 	const struct exynos5_usbdrd_phy_drvdata *drv_data;
@@ -530,6 +683,9 @@ struct exynos5_usbdrd_phy {
 	struct regulator_bulk_data *regulators;
 
 	struct typec_switch_dev *sw;
+	struct typec_mux_dev *mux;
+	/* last tcpc_mux_control the mode switch asked for, reapplied at init */
+	u8 tca_mux;
 	enum typec_orientation orientation;
 };
 
@@ -674,6 +830,9 @@ exynos5_usbdrd_apply_phy_tunes(struct exynos5_usbdrd_phy *phy_drd,
 			       enum exynos5_usbdrd_phy_tuning_state state)
 {
 	const struct exynos5_usbdrd_phy_tuning *tune;
+
+	if (!phy_drd->drv_data->phy_tunes)
+		return;
 
 	tune = phy_drd->drv_data->phy_tunes[state];
 	if (!tune)
@@ -1364,19 +1523,32 @@ static void exynos2200_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 static void exynos2200_usbdrd_link_init(struct exynos5_usbdrd_phy *phy_drd)
 {
 	void __iomem *regs_base = phy_drd->reg_phy;
+	bool quirk = phy_drd->drv_data->link_session_quirk;
 	u32 reg;
 
 	/*
-	 * Disable HWACG (hardware auto clock gating control). This will force
-	 * QACTIVE signal in Q-Channel interface to HIGH level, to make sure
-	 * the PHY clock is not gated by the hardware.
+	 * Disable HWACG (hardware auto clock gating control). This forces the
+	 * QACTIVE signal in the Q-Channel interface HIGH so the PHY clock is not
+	 * gated by the hardware. On integrations with link_session_quirk, also
+	 * bypass the debounce filters on vbusvalid/bvalid/id so the forced
+	 * session signals below are seen by the link immediately and reliably.
 	 */
 	reg = readl(regs_base + EXYNOS850_DRD_LINKCTRL);
 	reg |= LINKCTRL_FORCE_QACT;
+	if (quirk)
+		reg |= LINKCTRL_BUS_FILTER_BYPASS;
 	writel(reg, regs_base + EXYNOS850_DRD_LINKCTRL);
 
-	/* De-assert link reset */
+	/*
+	 * De-assert link reset. With link_session_quirk, pulse it (assert then
+	 * de-assert) so the controller starts from a clean state.
+	 */
 	reg = readl(regs_base + EXYNOS2200_DRD_CLKRST);
+	if (quirk) {
+		reg |= CLKRST_LINK_SW_RST;
+		writel(reg, regs_base + EXYNOS2200_DRD_CLKRST);
+		udelay(10);
+	}
 	reg &= ~CLKRST_LINK_SW_RST;
 	writel(reg, regs_base + EXYNOS2200_DRD_CLKRST);
 
@@ -1443,9 +1615,10 @@ static int exynos2200_usbdrd_phy_init(struct phy *phy)
 	}
 	/*
 	 * ... and ungate power via PMU. Without this here, we get an SError
-	 * trying to access PMA registers
+	 * trying to access PMA registers. Use the per-SoC isolation callback:
+	 * some SoCs (zuma) own this PMU register in the secure world.
 	 */
-	exynos5_usbdrd_phy_isol(inst, false);
+	inst->phy_cfg->phy_isol(inst, false);
 
 	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
 	if (ret)
@@ -1460,7 +1633,14 @@ static int exynos2200_usbdrd_phy_init(struct phy *phy)
 	/* UTMI or PIPE3 specific init */
 	inst->phy_cfg->phy_init(phy_drd);
 
-	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+	/*
+	 * On SuperSpeed-capable integrations the USB-DP PMA reference clock must
+	 * keep running past init() or the SS PLL drops out (no pipe clock); such
+	 * SoCs balance this enable in exit(). Otherwise gate it back here.
+	 */
+	if (!phy_drd->drv_data->pipe3_clk_always_on)
+		clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks,
+					   phy_drd->clks);
 
 	return 0;
 }
@@ -1473,9 +1653,17 @@ static int exynos2200_usbdrd_phy_exit(struct phy *phy)
 	u32 reg;
 	int ret;
 
-	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
-	if (ret)
-		return ret;
+	/*
+	 * With pipe3_clk_always_on the bulk is still enabled from init(); the
+	 * unconditional disable below then balances that init() enable. Without
+	 * it, re-enable here just for the register access in this function.
+	 */
+	if (!phy_drd->drv_data->pipe3_clk_always_on) {
+		ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks,
+					      phy_drd->clks);
+		if (ret)
+			return ret;
+	}
 
 	reg = readl(regs_base + EXYNOS2200_DRD_UTMI);
 	reg &= ~(EXYNOS2200_UTMI_FORCE_BVALID | EXYNOS2200_UTMI_FORCE_VBUSVALID);
@@ -1487,7 +1675,7 @@ static int exynos2200_usbdrd_phy_exit(struct phy *phy)
 
 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
 
-	exynos5_usbdrd_phy_isol(inst, true);
+	inst->phy_cfg->phy_isol(inst, true);
 	return regulator_bulk_disable(phy_drd->drv_data->n_regulators,
 				      phy_drd->regulators);
 }
@@ -1888,6 +2076,109 @@ static void exynos5_usbdrd_orien_switch_unregister(void *data)
 	typec_switch_unregister(phy_drd->sw);
 }
 
+static int zuma_ss_tca_ctrl_sync(struct exynos5_usbdrd_phy *phy_drd, int mux,
+				 int low_power_en);
+
+/*
+ * Which SS lane pair the cable put USB on: 0/1 for a normal cable, 2/3 for a
+ * flipped one. The PMA lane mux, the CR-para window onto the lane registers
+ * and the TCA's own flip all have to agree on it, and the vendor driver keys
+ * all three off this one polarity (its used_phy_port).
+ */
+static bool zuma_ss_phy_flipped(const struct exynos5_usbdrd_phy *phy_drd)
+{
+	return phy_drd->orientation == TYPEC_ORIENTATION_REVERSE;
+}
+
+/*
+ * Carry the cable's polarity into the PHY. This has to be redone on every mux
+ * change rather than once at init: the PHY is initialised at probe, with no
+ * cable attached and the orientation still NONE, and dwc3 role switches only
+ * ever call phy_set_mode() - phy_init() is not run again. Writing it only at
+ * init therefore left the PHY configured for a normal cable for good, and a
+ * flipped one then had the lanes swapped underneath a PHY that did not know
+ * it, which wedges the controller on its first transfer. The vendor driver
+ * writes it immediately before each TCA sync, which is what this matches.
+ */
+static void zuma_ss_apply_flip(struct exynos5_usbdrd_phy *phy_drd)
+{
+	writel(zuma_ss_phy_flipped(phy_drd)
+	       ? ZUMA_USBDP_PHY_TCA_CONFIG_FLIP_INVERT : 0x0,
+	       phy_drd->reg_pma + ZUMA_USBDP_PHY_TCA_CONFIG);
+}
+
+/*
+ * Route the four SS lanes for the alternate mode TCPM negotiated. Pin
+ * assignments C and E give DP all four lanes; D and F split them two and two,
+ * leaving USB3 up alongside.
+ *
+ * The cable's polarity goes into the PHY's own FLIP_INVERT, reapplied here on
+ * every mux change; the TCA's CONNECTOR_ORIENTATION bit stays clear, which is
+ * what the vendor driver does too.
+ */
+static int exynos5_usbdrd_mode_sw_set(struct typec_mux_dev *mux,
+				      struct typec_mux_state *state)
+{
+	struct exynos5_usbdrd_phy *phy_drd = typec_mux_get_drvdata(mux);
+	int tca_mux, ret;
+
+	/* Only the zuma combo PHY has a TCA block to switch. */
+	if (!phy_drd->reg_tca)
+		return -EOPNOTSUPP;
+
+	switch (state->mode) {
+	case TYPEC_STATE_SAFE:
+		tca_mux = ZUMA_TCA_MUX_NC;
+		break;
+	case TYPEC_STATE_USB:
+		tca_mux = ZUMA_TCA_MUX_USB31;
+		break;
+	case TYPEC_DP_STATE_C:
+	case TYPEC_DP_STATE_E:
+		tca_mux = ZUMA_TCA_MUX_DP;
+		break;
+	case TYPEC_DP_STATE_D:
+	case TYPEC_DP_STATE_F:
+		tca_mux = ZUMA_TCA_MUX_USB31_DP;
+		break;
+	default:
+		/* Accessory and other alternate modes: not ours to route. */
+		return 0;
+	}
+
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret) {
+		dev_err(phy_drd->dev, "Failed to enable PHY clocks(s)\n");
+		return ret;
+	}
+
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		phy_drd->tca_mux = tca_mux;
+		zuma_ss_apply_flip(phy_drd);
+		zuma_ss_tca_ctrl_sync(phy_drd, tca_mux, 0);
+	}
+
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+
+	/*
+	 * A timeout here is not the port's problem to solve. The handshake is
+	 * controller-synced, so the ack comes from the DWC3 side and simply is
+	 * not there while the controller is down -- which is exactly when TCPM
+	 * drives SAFE at detach and USB at attach. ->tca_mux carries the request
+	 * to the next zuma_usbdrd_pipe3_init(), which applies it once the
+	 * controller is back. Failing the mux set instead would only make TCPM
+	 * tear down a mode that the hardware is about to end up in anyway.
+	 */
+	return 0;
+}
+
+static void exynos5_usbdrd_mode_switch_unregister(void *data)
+{
+	struct exynos5_usbdrd_phy *phy_drd = data;
+
+	typec_mux_unregister(phy_drd->mux);
+}
+
 static int exynos5_usbdrd_setup_notifiers(struct exynos5_usbdrd_phy *phy_drd)
 {
 	int ret;
@@ -1914,6 +2205,27 @@ static int exynos5_usbdrd_setup_notifiers(struct exynos5_usbdrd_phy *phy_drd)
 		if (ret)
 			return dev_err_probe(phy_drd->dev, ret,
 					     "Failed to register TypeC orientation devm action\n");
+	}
+
+	if (device_property_present(phy_drd->dev, "mode-switch")) {
+		struct typec_mux_desc mux_desc = { };
+
+		mux_desc.drvdata = phy_drd;
+		mux_desc.fwnode = dev_fwnode(phy_drd->dev);
+		mux_desc.set = exynos5_usbdrd_mode_sw_set;
+
+		phy_drd->mux = typec_mux_register(phy_drd->dev, &mux_desc);
+		if (IS_ERR(phy_drd->mux))
+			return dev_err_probe(phy_drd->dev,
+					     PTR_ERR(phy_drd->mux),
+					     "Failed to register TypeC mode switch\n");
+
+		ret = devm_add_action_or_reset(phy_drd->dev,
+					       exynos5_usbdrd_mode_switch_unregister,
+					       phy_drd);
+		if (ret)
+			return dev_err_probe(phy_drd->dev, ret,
+					     "Failed to register TypeC mode devm action\n");
 	}
 
 	return 0;
@@ -1977,6 +2289,23 @@ static const struct exynos5_usbdrd_phy_tuning *exynos7870_tunes[PTS_MAX] = {
 
 static const char * const exynos5_clk_names[] = {
 	"phy",
+};
+
+/*
+ * zuma combo PHY: "phy" gates register access (HSI0 NOC), "ref" is the
+ * Synopsys USB-DP SS PHY reference clock (shared USB20_REF) that runs its
+ * PLL/PCS/SRAM. Both must be enabled across phy_init() (clk_bulk) so the SS
+ * bring-up can talk to a live PHY -- without "ref" the SRAM never inits.
+ */
+/*
+ * "phy"/"ref" gate register access and the HS reference. The SuperSpeed
+ * (USB-DP) PMA additionally needs its SoC-PLL reference ("ss_phy_ref") plus the
+ * PCS/PHY APB and PHY ACLK gates; none carry CLK_IGNORE_UNUSED in the clock
+ * driver, so they must be claimed and held enabled here or clk_disable_unused()
+ * gates them off and the SS PLL never locks (no pipe clock -> SS link dead).
+ */
+static const char * const zuma_clk_names[] = {
+	"phy", "ref", "ss_phy_ref", "scl_apb", "pcs_apb", "ss_phy_aclk",
 };
 
 static const char * const exynos5_core_clk_names[] = {
@@ -2875,10 +3204,1055 @@ static const struct exynos5_usbdrd_phy_drvdata gs101_usbd31rd_phy = {
 	.n_regulators			= ARRAY_SIZE(gs101_regulator_names),
 };
 
+/*
+ * Google Tensor (zuma/zumapro) SuperSpeed (pipe3) bring-up for the Synopsys
+ * USB-DP combo PHY. Ported from the downstream phy-exynos-snps-usbdp.c
+ * (phy_exynos_snps_usbdp_phy_enable) so the calibration matches bit-for-bit.
+ *
+ * Register banks:
+ *   reg_pma  -> SNPS USB-DP PHY controller / CR-para indirect access (0x11130000)
+ *   reg_tca  -> Type-C Aggregator (0x11140000)
+ *   reg_link -> USB31DRD link CSRs, Gen2 Tx de-emphasis (0x11210000)
+ *
+ * zuma boots the PHY in RAM mode (sub_phy_version 0x801 -> ver minor 1), so
+ * after de-asserting reset we load the firmware patch into SRAM via the
+ * CR-para port, then run the documented RX-cal / per-lane termination tuning.
+ * The Type-C orientation is whatever the connector last reported; with no
+ * cable attached at probe that is normal, and zuma_ss_apply_flip() revisits
+ * it on every mux change.
+ *
+ * The whole sequence is non-fatal: every wait loop is bounded and any failure
+ * just logs and returns, so a dead SS PHY can never hang the combo phy_init()
+ * (dwc3 still gets its HS UDC). See zuma_usbdrd_pipe3_init().
+ */
+/*
+ * Which SS lane pair the cable put USB on: 0/1 for a normal cable, 2/3 for a
+ * flipped one. The PMA lane mux, the CR-para window onto the lane registers
+ * and the TCA's own flip all have to agree on it, and the vendor driver keys
+ * all three off this one polarity (its used_phy_port).
+ */
+static u16 zuma_ss_crreg_lane_tx(const struct exynos5_usbdrd_phy *phy_drd,
+				 u16 reg)
+{
+	return reg + (zuma_ss_phy_flipped(phy_drd) ? 0x0300 : 0x0000);
+}
+
+static u16 zuma_ss_crreg_lane_rx(const struct exynos5_usbdrd_phy *phy_drd,
+				 u16 reg)
+{
+	return reg + (zuma_ss_phy_flipped(phy_drd) ? 0x0200 : 0x0100);
+}
+
+/*
+ * CR-para clock toggle. Unlike exynosautov920_usb31drd_cr_clk() (which drives
+ * the CR-para block in reg_phy), the zuma combo PHY's CR-para block lives in
+ * reg_pma, so this drives reg_pma directly to stay consistent with the other
+ * zuma_ss_cr_* helpers below.
+ */
+static void zuma_ss_cr_clk(struct exynos5_usbdrd_phy *phy_drd, bool high)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+	if (high)
+		reg |= PHY_CR_PARA_CON0_PHY0_CR_PARA_CLK;
+	else
+		reg &= ~PHY_CR_PARA_CON0_PHY0_CR_PARA_CLK;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+
+	/*
+	 * The CR-para port is a bit-banged serial bus into the PHY's internal
+	 * register space; its FSM samples on each clock edge. Without a settle
+	 * delay the toggles run far faster than the PHY can sample on a fast
+	 * SoC, so calibration writes (RX-cal, RTUNE, term/iBoost, the SRAM
+	 * firmware patch) land corrupted and SS RxEQ training never converges.
+	 * Match the ~1us/edge timing the bring-up reference uses.
+	 */
+	udelay(1);
+}
+
+static void zuma_ss_cr_port_clear(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+	int cnt = 100;
+
+	writel(0x0, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON1);
+	writel(0x0, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON2);
+
+	reg = PHY_CR_PARA_CON0_PHY0_CR_PARA_SEL;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+
+	/* Wait for ACK to clear, but never spin forever on a dead PHY. */
+	do {
+		zuma_ss_cr_clk(phy_drd, true);
+		zuma_ss_cr_clk(phy_drd, false);
+		reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+	} while ((reg & PHY_CR_PARA_CON0_PHY0_CR_PARA_ACK) && --cnt);
+
+	reg &= ~PHY_CR_PARA_CON0_PHY0_CR_PARA_CLK;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+}
+
+static void zuma_ss_cr_write(struct exynos5_usbdrd_phy *phy_drd, u16 addr,
+			     u16 data, bool skip_ack)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg, clk_cycle = 0;
+
+	zuma_ss_cr_port_clear(phy_drd);
+
+	/* write addr */
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+	reg &= ~PHY_CR_PARA_CON0_PHY0_CR_PARA_ADDR;
+	reg |= FIELD_PREP(PHY_CR_PARA_CON0_PHY0_CR_PARA_ADDR, addr) |
+	       PHY_CR_PARA_CON0_PHY0_CR_PARA_CLK;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+	zuma_ss_cr_clk(phy_drd, false);
+
+	/* set write data + wr_en */
+	reg = FIELD_PREP(PHY_CR_PARA_CON2_PHY0_CR_PARA_WR_DATA, data) |
+	      PHY_CR_PARA_CON2_PHY0_CR_PARA_WR_EN;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON2);
+
+	zuma_ss_cr_clk(phy_drd, true);
+	zuma_ss_cr_clk(phy_drd, false);
+
+	reg &= ~PHY_CR_PARA_CON2_PHY0_CR_PARA_WR_EN;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON2);
+
+	/* wait for ack (bounded) */
+	do {
+		zuma_ss_cr_clk(phy_drd, true);
+		reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+		if (reg & PHY_CR_PARA_CON0_PHY0_CR_PARA_ACK)
+			break;
+		zuma_ss_cr_clk(phy_drd, false);
+		clk_cycle++;
+		if (skip_ack)
+			break;
+	} while (clk_cycle < 10);
+
+	if (!skip_ack && clk_cycle == 10)
+		dev_warn(phy_drd->dev, "SS CR write to 0x%04x failed\n", addr);
+	else
+		zuma_ss_cr_clk(phy_drd, false);
+}
+
+static u16 zuma_ss_cr_read(struct exynos5_usbdrd_phy *phy_drd, u16 addr)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg, clk_cycle = 0;
+
+	zuma_ss_cr_port_clear(phy_drd);
+
+	/* write addr + rd_en */
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+	reg &= ~PHY_CR_PARA_CON0_PHY0_CR_PARA_ADDR;
+	reg |= FIELD_PREP(PHY_CR_PARA_CON0_PHY0_CR_PARA_ADDR, addr) |
+	       PHY_CR_PARA_CON0_PHY0_CR_PARA_CLK;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+	writel(PHY_CR_PARA_CON1_PHY0_CR_PARA_RD_EN,
+	       base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON1);
+
+	zuma_ss_cr_clk(phy_drd, false);
+	zuma_ss_cr_clk(phy_drd, true);
+
+	writel(0x0, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON1);
+	zuma_ss_cr_clk(phy_drd, false);
+
+	do {
+		zuma_ss_cr_clk(phy_drd, true);
+		reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+		if (reg & PHY_CR_PARA_CON0_PHY0_CR_PARA_ACK)
+			break;
+		zuma_ss_cr_clk(phy_drd, false);
+		clk_cycle++;
+	} while (clk_cycle < 10);
+
+	if (clk_cycle == 10) {
+		dev_warn(phy_drd->dev, "SS CR read from 0x%04x failed\n", addr);
+		return 0xffff;
+	}
+
+	zuma_ss_cr_clk(phy_drd, false);
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON1);
+
+	return FIELD_GET(PHY_CR_PARA_CON1_PHY0_CR_PARA_RD_DATA, reg);
+}
+
+static void zuma_ss_phy_reset(struct exynos5_usbdrd_phy *phy_drd, int val)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_RST_CTRL);
+	if (val)
+		reg |= PHY_RST_CTRL_PHY_RESET;
+	else
+		reg &= ~PHY_RST_CTRL_PHY_RESET;
+	reg |= PHY_RST_CTRL_PHY_RESET_OVRD_EN;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_RST_CTRL);
+}
+
+static void zuma_ss_lane0_reset(struct exynos5_usbdrd_phy *phy_drd, int val)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_RST_CTRL);
+	if (val) {
+		reg &= ~PHY_RST_CTRL_PIPE_LANE0_RESET_N;
+		reg |= PHY_RST_CTRL_PIPE_LANE0_RESET_N_OVRD_EN;
+	} else {
+		reg |= PHY_RST_CTRL_PIPE_LANE0_RESET_N;
+		reg &= ~PHY_RST_CTRL_PIPE_LANE0_RESET_N_OVRD_EN;
+	}
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_RST_CTRL);
+}
+
+static void zuma_ss_config_mplla(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CONFIG0);
+	reg |= ZUMA_USBDP_PHY_CONFIG0_SS_MPLLA_SSC_EN;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CONFIG0);
+
+	reg = readl(base + ZUMA_USBDP_PHY_DP_CONFIG12);
+	reg &= ~ZUMA_USBDP_PHY_DP_CONFIG12_TX_MPLL_EN;
+	writel(reg, base + ZUMA_USBDP_PHY_DP_CONFIG12);
+}
+
+static void zuma_ss_dptx_reset(struct exynos5_usbdrd_phy *phy_drd, int val)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	reg = readl(base + ZUMA_USBDP_PHY_DP_CONFIG13);
+	reg |= ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE;
+	reg &= ~ZUMA_USBDP_PHY_DP_CONFIG13_TX_RESET;
+	reg |= FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG13_TX_RESET, val ? 0xf : 0x0);
+	writel(reg, base + ZUMA_USBDP_PHY_DP_CONFIG13);
+}
+
+/*
+ * Answer the TCA's DPALT_DISABLE request. The TCA asks the DP side to let go of
+ * the lanes and will not complete a mux switch until something acknowledges;
+ * the controller does not, so the ack is ours to drive. Asserted whenever the
+ * DP lanes are parked, released once DP has taken them.
+ */
+static void zuma_ss_dpalt_disable_ack(struct exynos5_usbdrd_phy *phy_drd,
+				      bool assert)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	reg = readl(base + ZUMA_USBDP_PHY_DP_CONFIG19);
+	if (assert)
+		reg |= ZUMA_USBDP_PHY_DP_CONFIG19_DPALT_DIS_ACK;
+	else
+		reg &= ~ZUMA_USBDP_PHY_DP_CONFIG19_DPALT_DIS_ACK;
+	writel(reg, base + ZUMA_USBDP_PHY_DP_CONFIG19);
+}
+
+static void zuma_ss_phy_initiate(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	/*
+	 * Power up the PHY to match the stock kernel's working register state
+	 * (read back from a live device):
+	 *   CONFIG0: analog power enable + analog power stable (bits 1,2)
+	 *   CONFIG2: UPCS/PCS/PMA power enables (bits 16-19), test_powerdown=0
+	 * The PCS/PMA power enables live in CONFIG2, not CONFIG0 -- without them
+	 * the PCS never boots and SRAM init never completes.
+	 */
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CONFIG0);
+	reg |= ZUMA_USBDP_PHY_CONFIG0_ANA_PWR_EN |
+	       ZUMA_USBDP_PHY_CONFIG0_ANA_PWR_STABLE;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CONFIG0);
+
+	fsleep(10);
+
+	/* enable PCS/PMA power, de-assert phy test power down */
+	reg = readl(base + ZUMA_USBDP_PHY_CONFIG2);
+	reg |= ZUMA_USBDP_PHY_CONFIG2_UPCS_PWR_STABLE |
+	       ZUMA_USBDP_PHY_CONFIG2_UPCS_PWR_EN |
+	       ZUMA_USBDP_PHY_CONFIG2_PCS_PWR_EN |
+	       ZUMA_USBDP_PHY_CONFIG2_PMA_PWR_EN;
+	reg &= ~ZUMA_USBDP_PHY_CONFIG2_TEST_POWERDOWN;
+	writel(reg, base + ZUMA_USBDP_PHY_CONFIG2);
+
+	/* cr_para_sel = cr_para_clk */
+	reg = readl(base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+	reg |= PHY_CR_PARA_CON0_PHY0_CR_PARA_SEL;
+	writel(reg, base + EXYNOSAUTOV920_USB31DRD_PHY_CR_PARA_CON0);
+
+	/* RAM boot mode: clear ext_ld_done and sram_bypass */
+	reg = readl(base + ZUMA_USBDP_PHY_SRAM_CON);
+	reg &= ~(ZUMA_USBDP_PHY_SRAM_EXT_LD_DONE | ZUMA_USBDP_PHY_SRAM_BYPASS);
+	writel(reg, base + ZUMA_USBDP_PHY_SRAM_CON);
+
+	/* allow REXT calibration to settle */
+	udelay(10);
+
+	/* lane flip per Type-C orientation */
+	zuma_ss_apply_flip(phy_drd);
+}
+
+static int zuma_ss_wait_fw_update_done(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	int retries = 10000;
+
+	do {
+		int i;
+
+		for (i = 0; i < 10; i++) {
+			zuma_ss_cr_clk(phy_drd, true);
+			zuma_ss_cr_clk(phy_drd, false);
+		}
+		if (readl(base + ZUMA_USBDP_PHY_SRAM_CON) &
+		    ZUMA_USBDP_PHY_SRAM_INIT_DONE)
+			return 0;
+		udelay(1);
+	} while (--retries);
+
+	dev_warn(phy_drd->dev, "SS PHY SRAM init not done\n");
+	return -ETIMEDOUT;
+}
+
+static void zuma_ss_update_fw_to_sram(struct exynos5_usbdrd_phy *phy_drd)
+{
+	/*
+	 * zuma/zumapro: sub_phy_version 0x801 -> EXYNOS_USBCON_VER_MINOR == 1,
+	 * which loads the single-entry cp_int_ref_x2 patch with the ack check
+	 * skipped (downstream update_fw_to_sram, minor == 1 branch).
+	 */
+	zuma_ss_cr_write(phy_drd, 0x005c, 0xc0c4, true);
+}
+
+static void zuma_ss_sram_ext_ld_done(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+	int retries = 1000;
+
+	zuma_ss_cr_clk(phy_drd, true);
+	reg = readl(base + ZUMA_USBDP_PHY_SRAM_CON);
+	reg |= ZUMA_USBDP_PHY_SRAM_EXT_LD_DONE;
+	writel(reg, base + ZUMA_USBDP_PHY_SRAM_CON);
+	zuma_ss_cr_clk(phy_drd, false);
+
+	/* Wait for init_done, bounded so a dead PHY cannot hang the probe. */
+	do {
+		int i;
+
+		for (i = 0; i < 8; i++) {
+			zuma_ss_cr_clk(phy_drd, true);
+			zuma_ss_cr_clk(phy_drd, false);
+		}
+		reg = readl(base + ZUMA_USBDP_PHY_SRAM_CON);
+	} while (!(reg & ZUMA_USBDP_PHY_SRAM_INIT_DONE) && --retries);
+}
+
+static int zuma_ss_tca_ctrl_sync(struct exynos5_usbdrd_phy *phy_drd, int mux,
+				 int low_power_en)
+{
+	void __iomem *tca = phy_drd->reg_tca;
+	u32 reg, sts;
+	int err;
+
+	/* Controller-synced mode: clear auto safe state */
+	reg = readl(tca + ZUMA_USBDP_TCA_CTRLSYNCMODE_CFG0);
+	reg &= ~TCA_CTRLSYNCMODE_CFG0_AUTO_SAFE_STATE;
+	writel(reg, tca + ZUMA_USBDP_TCA_CTRLSYNCMODE_CFG0);
+
+	/* clear pending status */
+	writel(readl(tca + ZUMA_USBDP_TCA_INTR_STS), tca + ZUMA_USBDP_TCA_INTR_STS);
+
+	/* enable ack + timeout interrupts */
+	reg = readl(tca + ZUMA_USBDP_TCA_INTR_EN);
+	reg |= TCA_INTR_EN_XA_ACK_EVT_EN | TCA_INTR_EN_XA_TIMEOUT_EVT_EN;
+	writel(reg, tca + ZUMA_USBDP_TCA_INTR_EN);
+
+	/* program the mux / orientation / valid */
+	reg = readl(tca + ZUMA_USBDP_TCA_TCPC);
+	reg &= ~(TCA_TCPC_MUX_CONTROL | TCA_TCPC_CONNECTOR_ORIENTATION |
+		 TCA_TCPC_LOW_POWER_EN);
+	reg |= FIELD_PREP(TCA_TCPC_MUX_CONTROL, mux);
+	if (low_power_en)
+		reg |= TCA_TCPC_LOW_POWER_EN;
+	reg |= TCA_TCPC_VALID;
+	writel(reg, tca + ZUMA_USBDP_TCA_TCPC);
+
+	/*
+	 * Wait for the hardware to consume the request, which it signals by
+	 * clearing VALID.
+	 *
+	 * Not XA_ACK_EVT: that ack comes from the controller, and dwc3 has no
+	 * TCA support, so on this integration it never arrives. The TCA's own
+	 * arbiter times out instead (XA_TIMEOUT_EVT), applies the mux and drops
+	 * VALID -- which is the transition that matters. Waiting on the ack
+	 * only stalled every switch for the full timeout before proceeding
+	 * exactly as it would have anyway.
+	 */
+	err = readl_poll_timeout(tca + ZUMA_USBDP_TCA_TCPC, reg,
+				 !(reg & TCA_TCPC_VALID), 1000, 2500 * 1000);
+
+	sts = readl(tca + ZUMA_USBDP_TCA_INTR_STS);
+	if (err)
+		dev_warn(phy_drd->dev,
+			 "TCA switch timeout, mux %d low_power %d (tcpc %#.8x sts %#.8x)\n",
+			 mux, low_power_en, reg, sts);
+	else
+		dev_dbg(phy_drd->dev, "TCA switch ok, mux %d low_power %d (sts %#.8x)\n",
+			mux, low_power_en, sts);
+
+	/* clear pending status, disable interrupts */
+	writel(readl(tca + ZUMA_USBDP_TCA_INTR_STS), tca + ZUMA_USBDP_TCA_INTR_STS);
+	reg = readl(tca + ZUMA_USBDP_TCA_INTR_EN);
+	reg &= ~(TCA_INTR_EN_XA_ACK_EVT_EN | TCA_INTR_EN_XA_TIMEOUT_EVT_EN);
+	writel(reg, tca + ZUMA_USBDP_TCA_INTR_EN);
+
+	return err;
+}
+
+static void zuma_ss_tx_gen2_deemp_set(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *link = phy_drd->reg_link;
+	u32 reg;
+
+	/* Gen2 Tx pre-shoot/de-emphasis per compliance pattern */
+	reg = readl(link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH);
+	reg &= ~0x3ffff;
+	reg |= 0x8c45;
+	writel(reg, link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH);
+
+	reg = readl(link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_1);
+	reg &= ~0x3ffff;
+	reg |= 0xe45;
+	writel(reg, link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_1);
+
+	reg = readl(link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_2);
+	reg &= ~0x3ffff;
+	reg |= 0x8d80;
+	writel(reg, link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_2);
+
+	reg = readl(link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_3);
+	reg &= ~0x3ffff;
+	reg |= 0xf80;
+	writel(reg, link + ZUMA_USB31DRD_LINK_LCSR_TX_DEEMPH_3);
+}
+
+static int zuma_ss_additional_cr_reg_update(struct exynos5_usbdrd_phy *phy_drd)
+{
+	u16 cr_reg;
+	int time_out;
+
+	/* wait for RX calibration done (bounded) */
+	for (time_out = 100; time_out > 0; time_out--) {
+		cr_reg = zuma_ss_cr_read(phy_drd, zuma_ss_crreg_lane_rx(phy_drd, 0x303e));
+		if (cr_reg & 0x2)
+			break;
+		mdelay(1);
+	}
+	if (time_out <= 0) {
+		dev_err(phy_drd->dev, "SS PHY RX cal not done\n");
+		return -ETIMEDOUT;
+	}
+
+	/* LFPS threshold control */
+	cr_reg = zuma_ss_cr_read(phy_drd, zuma_ss_crreg_lane_rx(phy_drd, 0x10f0));
+	cr_reg &= ~(1 << 3);
+	zuma_ss_cr_write(phy_drd, zuma_ss_crreg_lane_rx(phy_drd, 0x10f0), cr_reg, false);
+
+	/* TX VSWING_LVL = 7 (override enable bit 7) */
+	cr_reg = zuma_ss_cr_read(phy_drd, 0x22);
+	cr_reg &= ~(0x7 << 4);
+	cr_reg |= (1 << 7) | (0x7 << 4);
+	zuma_ss_cr_write(phy_drd, 0x22, cr_reg, false);
+
+	/* TX enable iBoost / rBoost */
+	cr_reg = zuma_ss_cr_read(phy_drd, zuma_ss_crreg_lane_tx(phy_drd, 0x10eb));
+	cr_reg |= (1 << 3) | (0x3 << 1);
+	zuma_ss_cr_write(phy_drd, zuma_ss_crreg_lane_tx(phy_drd, 0x10eb), cr_reg, false);
+
+	/* lanes 0-3 term control: 50 -> 44 ohms */
+	cr_reg = zuma_ss_cr_read(phy_drd, 0x301a);
+	cr_reg &= ~(0x7 << 4);
+	cr_reg |= (1 << 7) | (5 << 4);
+	zuma_ss_cr_write(phy_drd, 0x301a, cr_reg, false);
+
+	cr_reg = zuma_ss_cr_read(phy_drd, 0x311a);
+	cr_reg &= ~(0x7 << 4);
+	cr_reg |= (1 << 7) | (5 << 4);
+	zuma_ss_cr_write(phy_drd, 0x311a, cr_reg, false);
+
+	cr_reg = zuma_ss_cr_read(phy_drd, 0x321a);
+	cr_reg &= ~(0x7 << 4);
+	cr_reg |= (1 << 7) | (5 << 4);
+	zuma_ss_cr_write(phy_drd, 0x321a, cr_reg, false);
+
+	cr_reg = zuma_ss_cr_read(phy_drd, 0x331a);
+	cr_reg &= ~(0x7 << 4);
+	cr_reg |= (1 << 7) | (5 << 4);
+	zuma_ss_cr_write(phy_drd, 0x331a, cr_reg, false);
+
+	return 0;
+}
+
+static void zuma_usbdrd_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
+{
+	int i;
+
+	/*
+	 * The SS combo PHY is optional: if its reg banks were not mapped (HS-only
+	 * DT without "tca"/"link"), there is nothing to bring up. The link-side
+	 * dual-PHY/REXT state was already programmed by the UTMI/link path.
+	 */
+	if (!phy_drd->reg_pma || !phy_drd->reg_tca || !phy_drd->reg_link)
+		return;
+
+	/* 1. assert resets */
+	zuma_ss_lane0_reset(phy_drd, 1);
+	zuma_ss_phy_reset(phy_drd, 1);
+
+	/* 2. MPLLA config */
+	zuma_ss_config_mplla(phy_drd);
+
+	/* 3. reset DP TX lanes, initiate PHY (power/SRAM-mode/lane-flip) */
+	zuma_ss_dptx_reset(phy_drd, 1);
+	zuma_ss_phy_initiate(phy_drd);
+
+	/* 4. de-assert resets */
+	udelay(20);
+	zuma_ss_phy_reset(phy_drd, 0);
+	zuma_ss_lane0_reset(phy_drd, 0);
+
+	/*
+	 * If the PHY's internal logic never reports SRAM-init-done, the CR-para
+	 * port is dead and every access below would fail (and the firmware load
+	 * + tuning is meaningless). Bail out instead of hammering a dead PHY --
+	 * the link-side dual-PHY/REXT state was already programmed before we got
+	 * here, so HS is unaffected and the boot completes.
+	 */
+	if (zuma_ss_wait_fw_update_done(phy_drd)) {
+		dev_warn(phy_drd->dev,
+			 "SS PHY did not come up; skipping SS tuning\n");
+		return;
+	}
+
+	/* Override vco_lowfreq_val on all rx lanes (ack check skipped) */
+	zuma_ss_cr_write(phy_drd, 0x31c5, 0x8000, true);
+	zuma_ss_cr_write(phy_drd, 0x32c5, 0x8000, true);
+
+	/* SKIP_TX_RTUNE_CAL on all lanes */
+	zuma_ss_cr_write(phy_drd, 0x402d, (1 << 13), true);
+	zuma_ss_cr_write(phy_drd, 0x412d, (1 << 13), true);
+	zuma_ss_cr_write(phy_drd, 0x422d, (1 << 13), true);
+	zuma_ss_cr_write(phy_drd, 0x432d, (1 << 13), true);
+
+	/* RTUNE TXDN/TXUP override values (N = 0..7) */
+	for (i = 0; i < 8; i++) {
+		zuma_ss_cr_write(phy_drd, 0x2021 + i * 3, 0x0200, true);
+		zuma_ss_cr_write(phy_drd, 0x2022 + i * 3, 0x0200, true);
+	}
+
+	/* RAM mode: load firmware patch into SRAM, then signal load done */
+	zuma_ss_update_fw_to_sram(phy_drd);
+	zuma_ss_sram_ext_ld_done(phy_drd);
+
+	if (zuma_ss_additional_cr_reg_update(phy_drd))
+		return;
+
+	zuma_ss_tx_gen2_deemp_set(phy_drd);
+
+	/*
+	 * USB owns the lanes out of reset, so ack DPALT_DISABLE before the
+	 * first mux switch. Without this the TCA sits with DPALT_DISABLE set
+	 * and DPALT_DISABLE_ACK clear, and every switch times out on VALID.
+	 */
+	zuma_ss_dpalt_disable_ack(phy_drd, true);
+
+	/*
+	 * Switch the TCA away from NC (controller-synced). USB unless the mode
+	 * switch asked for something else while the controller was down and
+	 * nothing could ack the handshake.
+	 */
+	zuma_ss_tca_ctrl_sync(phy_drd, phy_drd->tca_mux, 0);
+}
+
+/*
+ * DisplayPort alt mode on the combo PHY.
+ *
+ * The DP transmitter at 0x110f0000 drives the link layer, but the lanes it
+ * feeds belong to this PHY, so the MPLLB, the per-lane power state and the
+ * equaliser taps are programmed here and reached through phy_configure() with
+ * phy_configure_opts_dp. Ported from the vendor dpphy_reg_* in
+ * display/samsung/cal_9865/dp_reg.c; the MPLLB coefficients are that table
+ * verbatim, since they are PLL solutions for a 38.4MHz reference and there is
+ * nothing to derive them from.
+ *
+ * Only the DP-facing half lives here. Entering alt mode (the TCA mux switch)
+ * is already driven by the TypeC mode switch, and DPALT_DISABLE_ACK -- the
+ * handshake that tells the TCA the DP side has let go of the lanes -- is
+ * asserted while the lanes are down and released in set_lanes.
+ */
+struct zuma_dp_mpllb_cfg {
+	unsigned int	link_rate;	/* Mb/s, as phy_configure_opts_dp gives it */
+	u8		cp_int_gs;
+	u8		cp_prop;
+	u16		fracn_quot;
+	u8		freq_vco;
+	u16		multiplier;
+	u8		tx_clk_div;
+	u8		v2i;
+	u32		ssc_peak;
+	u32		ssc_stepsize;
+};
+
+/* SSC values are max down-spread (-0.5%) at each rate. */
+static const struct zuma_dp_mpllb_cfg zuma_dp_mpllb_cfgs[] = {
+	{ 1620, 0x41, 0x1c, 0xc000, 0x3, 0x130, 0x2, 0x2, 0xd800,  0x16ae1 },
+	{ 2700, 0x43, 0x14, 0xa000, 0x3, 0x0f8, 0x1, 0x3, 0xb400,  0x12e66 },
+	{ 5400, 0x43, 0x14, 0xa000, 0x3, 0x0f8, 0x0, 0x3, 0xb400,  0x12e66 },
+	{ 8100, 0x43, 0x19, 0xf000, 0x2, 0x184, 0x0, 0x3, 0x10e00, 0x1c59a },
+};
+
+/*
+ * Equaliser taps indexed [voltage swing][pre-emphasis]: main, post, and the
+ * RBOOST written over CR-para. Entries the spec does not allow (swing plus
+ * pre-emphasis beyond level 3) are left zero and rejected by ->validate.
+ * EQ_PRE is zero throughout the vendor table, so it is not carried here.
+ */
+struct zuma_dp_eq {
+	u8	main;
+	u8	post;
+};
+
+static const struct zuma_dp_eq zuma_dp_eq_lbr[4][4] = {
+	{ { 21, 0 }, { 26,  5 }, { 31, 10 }, { 41, 20 } },
+	{ { 31, 0 }, { 38,  7 }, { 46, 15 } },
+	{ { 43, 0 }, { 52,  9 } },
+	{ { 62, 0 } },
+};
+
+static const struct zuma_dp_eq zuma_dp_eq_hbr23[4][4] = {
+	{ { 21, 0 }, { 25,  4 }, { 29,  8 }, { 35, 14 } },
+	{ { 31, 0 }, { 37,  6 }, { 42, 11 } },
+	{ { 43, 0 }, { 51,  8 } },
+	{ { 62, 0 } },
+};
+
+/*
+ * Lane counts map onto per-lane nibbles/byte-fields: 4 lanes is all bits, 2
+ * lanes is the low half. The PSTATE and DISABLE fields are active-low in the
+ * sense that the "off" encoding is all-ones.
+ */
+static u32 zuma_dp_lane_mask(unsigned int lanes)
+{
+	return lanes >= 4 ? 0xf : (lanes >= 2 ? 0x3 : 0x0);
+}
+
+static void zuma_dp_update(struct exynos5_usbdrd_phy *phy_drd, u32 offset,
+			   u32 mask, u32 val)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 reg;
+
+	reg = readl(base + offset);
+	reg &= ~mask;
+	reg |= val & mask;
+	writel(reg, base + offset);
+}
+
+static void zuma_dp_set_pstate(struct exynos5_usbdrd_phy *phy_drd,
+			       unsigned int lanes)
+{
+	/* Two bits per lane; 0b11 is P2, powered down. */
+	u32 mask = zuma_dp_lane_mask(lanes);
+	u32 pstate = 0;
+	int i;
+
+	for (i = 0; i < 4; i++)
+		if (!(mask & BIT(i)))
+			pstate |= 0x3 << (i * 2);
+
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG11,
+		       ZUMA_USBDP_PHY_DP_CONFIG11_TX_PSTATE,
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG11_TX_PSTATE, pstate));
+}
+
+/*
+ * Ask the PHY to latch the TX config and wait for it to say it has. Both the
+ * request and the acknowledge are per-lane bits; the request self-clears.
+ * Bounded and non-fatal, like the rest of the zuma SS path -- a PHY that never
+ * answers must not wedge a modeset.
+ */
+static void zuma_dp_status_update(struct exynos5_usbdrd_phy *phy_drd,
+				  unsigned int lanes)
+{
+	void __iomem *base = phy_drd->reg_pma;
+	u32 req = zuma_dp_lane_mask(lanes);
+	u32 reg;
+
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG12,
+		       ZUMA_USBDP_PHY_DP_CONFIG12_TX_REQ,
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG12_TX_REQ, req));
+
+	if (readl_poll_timeout_atomic(base + ZUMA_USBDP_PHY_DP_CONFIG12, reg,
+			!(FIELD_GET(ZUMA_USBDP_PHY_DP_CONFIG12_TX_REQ, reg) & req),
+			10, 2000))
+		dev_warn(phy_drd->dev, "DP TX request never cleared (0x%08x)\n",
+			 readl(base + ZUMA_USBDP_PHY_DP_CONFIG12));
+
+	if (readl_poll_timeout_atomic(base + ZUMA_USBDP_PHY_DP_CONFIG12, reg,
+			(FIELD_GET(ZUMA_USBDP_PHY_DP_CONFIG12_TX_ACK, reg) & req) == req,
+			10, 2000))
+		dev_warn(phy_drd->dev, "DP TX never acked (0x%08x)\n",
+			 readl(base + ZUMA_USBDP_PHY_DP_CONFIG12));
+}
+
+static int zuma_dp_set_rate(struct exynos5_usbdrd_phy *phy_drd,
+			    const struct phy_configure_opts_dp *dp)
+{
+	const struct zuma_dp_mpllb_cfg *cfg = NULL;
+	u32 ssc_en = dp->ssc ? ZUMA_USBDP_PHY_DP_CONFIG4_SSC_EN : 0;
+	void __iomem *base = phy_drd->reg_pma;
+	u32 mask = zuma_dp_lane_mask(dp->lanes);
+	u32 width = 0;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(zuma_dp_mpllb_cfgs); i++)
+		if (zuma_dp_mpllb_cfgs[i].link_rate == dp->link_rate)
+			cfg = &zuma_dp_mpllb_cfgs[i];
+	if (!cfg)
+		return -EINVAL;
+
+	/* AUX has to be alive before the sink can be talked to at all. */
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_AUX_CONFIG0,
+		       ZUMA_USBDP_PHY_DP_AUX_CONFIG0_PWDNB,
+		       ZUMA_USBDP_PHY_DP_AUX_CONFIG0_PWDNB);
+
+	/*
+	 * Park every lane before retuning the PLL underneath them: reset
+	 * asserted, powered down, then disabled and released. The DPALT ack
+	 * goes up here and comes back down in set_lanes.
+	 */
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG13,
+		       ZUMA_USBDP_PHY_DP_CONFIG13_TX_RESET,
+		       ZUMA_USBDP_PHY_DP_CONFIG13_TX_RESET);
+	zuma_dp_set_pstate(phy_drd, 0);
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG13,
+		       ZUMA_USBDP_PHY_DP_CONFIG13_TX_RESET, 0);
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG13,
+		       ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE,
+		       ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE);
+	zuma_ss_dpalt_disable_ack(phy_drd, true);
+
+	writel(FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG1_CP_INT, 0x0e) |
+	       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG1_CP_INT_GS, cfg->cp_int_gs) |
+	       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG1_CP_PROP, cfg->cp_prop) |
+	       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG1_CP_PROP_GS, 0x7f),
+	       base + ZUMA_USBDP_PHY_DP_CONFIG1);
+
+	writel(ZUMA_USBDP_PHY_DP_CONFIG2_DIV5_CLK_EN |
+	       ZUMA_USBDP_PHY_DP_CONFIG2_FRACN_CFG_UPD |
+	       ZUMA_USBDP_PHY_DP_CONFIG2_FRACN_EN |
+	       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG2_FRACN_DEN, 1),
+	       base + ZUMA_USBDP_PHY_DP_CONFIG2);
+
+	writel(FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG3_FRACN_QUOT, cfg->fracn_quot),
+	       base + ZUMA_USBDP_PHY_DP_CONFIG3);
+
+	writel(FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG4_FREQ_VCO, cfg->freq_vco) |
+	       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG4_MULTIPLIER, cfg->multiplier) |
+	       ZUMA_USBDP_PHY_DP_CONFIG4_PMIX_EN | ssc_en,
+	       base + ZUMA_USBDP_PHY_DP_CONFIG4);
+
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG5,
+		       ZUMA_USBDP_PHY_DP_CONFIG5_SSC_PEAK,
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG5_SSC_PEAK,
+				  dp->ssc ? cfg->ssc_peak : 0));
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG6,
+		       ZUMA_USBDP_PHY_DP_CONFIG6_SSC_STEPSIZE,
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG6_SSC_STEPSIZE,
+				  dp->ssc ? cfg->ssc_stepsize : 0));
+
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG7,
+		       ZUMA_USBDP_PHY_DP_CONFIG7_SSC_UP_SPREAD |
+		       ZUMA_USBDP_PHY_DP_CONFIG7_TX_CLK_DIV |
+		       ZUMA_USBDP_PHY_DP_CONFIG7_V2I |
+		       ZUMA_USBDP_PHY_DP_CONFIG7_WORD_DIV2_EN |
+		       ZUMA_USBDP_PHY_DP_CONFIG7_REF_CLK_EN,
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG7_TX_CLK_DIV, cfg->tx_clk_div) |
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG7_V2I, cfg->v2i) |
+		       ZUMA_USBDP_PHY_DP_CONFIG7_REF_CLK_EN);
+
+	/* Bypass the AC coupling capacitor on every lane, as the vendor does. */
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG17,
+		       ZUMA_USBDP_PHY_DP_CONFIG17_DCC_BYP_AC,
+		       ZUMA_USBDP_PHY_DP_CONFIG17_DCC_BYP_AC);
+
+	/* DISABLE is active high, so enabling a lane means clearing its bit. */
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG13,
+		       ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE,
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE, ~mask));
+
+	/* Lanes are ours now: let the TCA know the DP side has taken them. */
+	zuma_ss_dpalt_disable_ack(phy_drd, false);
+
+	/* Two bits per lane, 0b11 selecting the 20-bit DP TX width. */
+	for (i = 0; i < 4; i++)
+		if (mask & BIT(i))
+			width |= 0x3 << (i * 2);
+
+	/*
+	 * MPLLB has to be enabled here, before the link waits on PLL lock. The
+	 * lanes stay parked in P2 until set_lanes; the PHY will not align a TX
+	 * clock that is not running yet.
+	 */
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG12,
+		       ZUMA_USBDP_PHY_DP_CONFIG12_TX_WIDTH |
+		       ZUMA_USBDP_PHY_DP_CONFIG12_TX_MPLL_EN,
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG12_TX_WIDTH, width) |
+		       FIELD_PREP(ZUMA_USBDP_PHY_DP_CONFIG12_TX_MPLL_EN, mask));
+	zuma_dp_status_update(phy_drd, dp->lanes);
+
+	return 0;
+}
+
+/*
+ * The vendor's dp_hw_set_data_path(): runs only once the link has seen PLL lock
+ * and switched the glitch-free mux to the PHY's TX clock. Powering the lanes to
+ * P0 before that asks the PHY to align to a clock that is not running, and the
+ * TX handshake is never acknowledged.
+ */
+static int zuma_dp_set_lanes(struct exynos5_usbdrd_phy *phy_drd,
+			     const struct phy_configure_opts_dp *dp)
+{
+	zuma_dp_set_pstate(phy_drd, dp->lanes);
+	zuma_dp_status_update(phy_drd, dp->lanes);
+
+	/* RBR keeps the bypass; every higher rate needs the AC cap in circuit. */
+	if (dp->link_rate > 1620)
+		zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG17,
+			       ZUMA_USBDP_PHY_DP_CONFIG17_DCC_BYP_AC, 0);
+
+	return 0;
+}
+
+static int zuma_dp_set_voltages(struct exynos5_usbdrd_phy *phy_drd,
+				const struct phy_configure_opts_dp *dp)
+{
+	bool hbr23 = dp->link_rate > 2700;
+	unsigned int i;
+
+	for (i = 0; i < dp->lanes; i++) {
+		const struct zuma_dp_eq *eq;
+		unsigned int shift = i * 8;
+
+		if (dp->voltage[i] > 3 || dp->pre[i] > 3)
+			return -EINVAL;
+
+		eq = hbr23 ? &zuma_dp_eq_hbr23[dp->voltage[i]][dp->pre[i]]
+			   : &zuma_dp_eq_lbr[dp->voltage[i]][dp->pre[i]];
+		if (!eq->main)
+			return -EINVAL;
+
+		zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG8,
+			       ZUMA_USBDP_PHY_DP_EQ_LANE << shift,
+			       eq->main << shift);
+		zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG9,
+			       ZUMA_USBDP_PHY_DP_EQ_LANE << shift,
+			       eq->post << shift);
+		zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG10,
+			       ZUMA_USBDP_PHY_DP_EQ_LANE << shift, 0);
+
+		/*
+		 * Swing level and receiver boost live behind CR-para, not in
+		 * the memory-mapped block. RBOOST is rate-dependent; the vendor
+		 * writes the same vswing code at every level.
+		 */
+		zuma_ss_cr_write(phy_drd, 0x22, 0xd0, false);
+		zuma_ss_cr_write(phy_drd, 0x1005 + 0x100 * i,
+				 hbr23 ? 0x70 : 0x40, false);
+	}
+
+	/* Lane control, written once after the per-lane taps. */
+	zuma_ss_cr_write(phy_drd, 0x1002, 0x180, false);
+	zuma_ss_cr_write(phy_drd, 0x10eb, 0x0, false);
+
+	zuma_dp_status_update(phy_drd, dp->lanes);
+
+	return 0;
+}
+
+static int zuma_usbdrd_phy_dp_configure(struct phy *phy,
+					union phy_configure_opts *opts)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	const struct phy_configure_opts_dp *dp = &opts->dp;
+	int ret;
+
+	/* DP rides the SuperSpeed lanes; the UTMI instance has nothing to do. */
+	if (inst->phy_cfg->id != EXYNOS5_DRDPHY_PIPE3)
+		return 0;
+
+	if (!phy_drd->reg_pma)
+		return -ENODEV;
+
+	if (dp->set_rate) {
+		ret = zuma_dp_set_rate(phy_drd, dp);
+		if (ret)
+			return ret;
+	}
+
+	if (dp->set_lanes) {
+		ret = zuma_dp_set_lanes(phy_drd, dp);
+		if (ret)
+			return ret;
+	}
+
+	if (dp->set_voltages) {
+		ret = zuma_dp_set_voltages(phy_drd, dp);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+/*
+ * DP AUX is a low-speed block independent of the link MPLLB, but it comes up
+ * powered down and nothing else switches it on -- so DPCD reads time out long
+ * before any rate or lane configuration happens. Tie it to the phy mode: the
+ * DP driver sets PHY_MODE_DP when a sink appears, well before it needs AUX.
+ */
+static int zuma_usbdrd_phy_dp_set_mode(struct phy *phy, enum phy_mode mode,
+				       int submode)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+
+	if (inst->phy_cfg->id != EXYNOS5_DRDPHY_PIPE3 || !phy_drd->reg_pma)
+		return 0;
+
+	zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_AUX_CONFIG0,
+		       ZUMA_USBDP_PHY_DP_AUX_CONFIG0_PWDNB,
+		       mode == PHY_MODE_DP ?
+		       ZUMA_USBDP_PHY_DP_AUX_CONFIG0_PWDNB : 0);
+
+	/*
+	 * Leaving DP mode means the lanes go back. set_lanes cleared
+	 * DPALT_DISABLE_ACK when it took them; without re-asserting it here the
+	 * TCA believes DP still owns them and every later mux switch sits out
+	 * the full VALID timeout, inside the TCPM port lock.
+	 */
+	if (mode != PHY_MODE_DP) {
+		zuma_dp_update(phy_drd, ZUMA_USBDP_PHY_DP_CONFIG13,
+			       ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE,
+			       ZUMA_USBDP_PHY_DP_CONFIG13_TX_DISABLE);
+		zuma_dp_set_pstate(phy_drd, 0);
+		zuma_ss_dpalt_disable_ack(phy_drd, true);
+	}
+
+	return 0;
+}
+
+static int zuma_usbdrd_phy_dp_validate(struct phy *phy, enum phy_mode mode,
+				       int submode, union phy_configure_opts *opts)
+{
+	const struct phy_configure_opts_dp *dp = &opts->dp;
+	int i;
+
+	if (mode != PHY_MODE_DP)
+		return -EINVAL;
+
+	if (dp->set_lanes && dp->lanes != 0 && dp->lanes != 2 && dp->lanes != 4)
+		return -EINVAL;
+
+	if (dp->set_rate) {
+		for (i = 0; i < ARRAY_SIZE(zuma_dp_mpllb_cfgs); i++)
+			if (zuma_dp_mpllb_cfgs[i].link_rate == dp->link_rate)
+				break;
+		if (i == ARRAY_SIZE(zuma_dp_mpllb_cfgs))
+			return -EINVAL;
+	}
+
+	if (dp->set_voltages)
+		for (i = 0; i < dp->lanes; i++)
+			if (dp->voltage[i] > 3 || dp->pre[i] > 3 ||
+			    dp->voltage[i] + dp->pre[i] > 3)
+				return -EINVAL;
+
+	return 0;
+}
+
+static const struct phy_ops zuma_usbdrd_phy_ops = {
+	.init		= exynos2200_usbdrd_phy_init,
+	.exit		= exynos2200_usbdrd_phy_exit,
+	.set_mode	= zuma_usbdrd_phy_dp_set_mode,
+	.configure	= zuma_usbdrd_phy_dp_configure,
+	.validate	= zuma_usbdrd_phy_dp_validate,
+	.owner		= THIS_MODULE,
+};
+
+/*
+ * Google Tensor zuma/zumapro USB3.1 DRD combo PHY. Like exynos2200, the
+ * high-speed side is an external Synopsys eUSB2 PHY (the "hs" sub-PHY) reached
+ * through the same link/UTMI sequence; the SuperSpeed side is the Synopsys
+ * USB-DP combo, brought up by zuma_usbdrd_pipe3_init() (SRAM firmware load via
+ * the CR-para port + TCA NC->USB switch). zuma and zumapro share this PHY; the
+ * only delta (eUSB cp_bias) lives in the eUSB2 PHY driver, so a single combo
+ * drvdata covers both.
+ */
+static const struct exynos5_usbdrd_phy_config phy_cfg_zuma[] = {
+	{
+		.id		= EXYNOS5_DRDPHY_UTMI,
+		.phy_isol	= exynos5_usbdrd_phy_isol,
+		.phy_init	= exynos2200_usbdrd_utmi_init,
+	},
+	{
+		.id		= EXYNOS5_DRDPHY_PIPE3,
+		.phy_isol	= exynos5_usbdrd_phy_isol,
+		.phy_init	= zuma_usbdrd_pipe3_init,
+	},
+};
+
+static const struct exynos5_usbdrd_phy_drvdata zuma_usb31drd_phy = {
+	.phy_cfg			= phy_cfg_zuma,
+	.phy_ops			= &zuma_usbdrd_phy_ops,
+	.pmu_offset_usbdrd0_phy		= GS101_PHY_CTRL_USB20,
+	.pmu_offset_usbdrd0_phy_ss	= GS101_PHY_CTRL_USBDP,
+	.clk_names			= zuma_clk_names,
+	.n_clks				= ARRAY_SIZE(zuma_clk_names),
+	/* external eUSB2 repeater: harden link session-valid latching */
+	.link_session_quirk		= true,
+	/* SuperSpeed USB-DP PMA needs its clocks held on past init() */
+	.pipe3_clk_always_on		= true,
+	/* SuperSpeed tuning is left at PHY defaults, like the zuma DT */
+	.phy_tunes			= NULL,
+	/* clocks and regulators are specific to the underlying PHY blocks */
+	.core_clk_names			= NULL,
+	.n_core_clks			= 0,
+	.regulator_names		= NULL,
+	.n_regulators			= 0,
+};
+
 static const struct of_device_id exynos5_usbdrd_phy_of_match[] = {
 	{
 		.compatible = "google,gs101-usb31drd-phy",
 		.data = &gs101_usbd31rd_phy
+	}, {
+		.compatible = "google,zuma-usb31drd-phy",
+		.data = &zuma_usb31drd_phy,
 	}, {
 		.compatible = "samsung,exynos2200-usb32drd-phy",
 		.data = &exynos2200_usb32drd_phy,
@@ -2935,6 +4309,8 @@ static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, phy_drd);
 	phy_drd->dev = dev;
+	/* zuma: where the TCA lands at init until a mode switch says otherwise */
+	phy_drd->tca_mux = ZUMA_TCA_MUX_USB31;
 
 	drv_data = of_device_get_match_data(dev);
 	if (!drv_data)
@@ -2947,21 +4323,53 @@ static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 
 	if (of_property_present(dev->of_node, "reg-names")) {
 		void __iomem *reg;
+		int idx;
 
 		reg = devm_platform_ioremap_resource_byname(pdev, "phy");
 		if (IS_ERR(reg))
 			return PTR_ERR(reg);
 		phy_drd->reg_phy = reg;
 
-		reg = devm_platform_ioremap_resource_byname(pdev, "pcs");
-		if (IS_ERR(reg))
-			return PTR_ERR(reg);
-		phy_drd->reg_pcs = reg;
+		/*
+		 * The "pcs" and "pma" regions are optional: combo PHYs that
+		 * keep SuperSpeed tuning at PHY defaults (e.g. zuma) do not
+		 * expose a separate PCS region, and only touch the PMA.
+		 */
+		if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "pcs")) {
+			reg = devm_platform_ioremap_resource_byname(pdev, "pcs");
+			if (IS_ERR(reg))
+				return PTR_ERR(reg);
+			phy_drd->reg_pcs = reg;
+		}
 
-		reg = devm_platform_ioremap_resource_byname(pdev, "pma");
-		if (IS_ERR(reg))
-			return PTR_ERR(reg);
-		phy_drd->reg_pma = reg;
+		if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "pma")) {
+			reg = devm_platform_ioremap_resource_byname(pdev, "pma");
+			if (IS_ERR(reg))
+				return PTR_ERR(reg);
+			phy_drd->reg_pma = reg;
+		}
+
+		/*
+		 * zuma SuperSpeed (pipe3) needs the Type-C Aggregator block and
+		 * the USB31DRD link CSRs (Gen2 Tx de-emphasis). Both are
+		 * optional: only present when usb3-phy is wired, so an HS-only
+		 * DT (no "tca"/"link") still probes. The "link" region overlaps
+		 * the dwc3 wrapper, so map it non-exclusively with of_iomap()
+		 * rather than requesting the resource.
+		 */
+		if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "tca")) {
+			reg = devm_platform_ioremap_resource_byname(pdev, "tca");
+			if (IS_ERR(reg))
+				return PTR_ERR(reg);
+			phy_drd->reg_tca = reg;
+		}
+
+		idx = of_property_match_string(dev->of_node, "reg-names", "link");
+		if (idx >= 0) {
+			phy_drd->reg_link = of_iomap(dev->of_node, idx);
+			if (!phy_drd->reg_link)
+				return -ENOMEM;
+		}
 	} else {
 		/* DTB with just a single region */
 		phy_drd->reg_phy = devm_platform_ioremap_resource(pdev, 0);
@@ -2984,7 +4392,7 @@ static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	reg_pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
+	reg_pmu = exynos_get_pmu_regmap_by_phandle(dev->of_node,
 						   "samsung,pmu-syscon");
 	if (IS_ERR(reg_pmu))
 		return dev_err_probe(dev, PTR_ERR(reg_pmu),
