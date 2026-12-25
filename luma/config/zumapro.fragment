@@ -4,6 +4,10 @@
 CONFIG_LOCALVERSION="-zumapro"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_ARCH_EXYNOS=y
+# arm64 defconfig enables Tegra. The BCM4390 driver then calls Tegra PCIe
+# suspend helpers that this tree does not provide.
+# CONFIG_ARCH_TEGRA is not set
+# CONFIG_PCI_TEGRA is not set
 CONFIG_LUMA_EMBEDDED_DTB_HANDOFF=y
 CONFIG_LUMA_EMBEDDED_DTB="exynos/google/zumapro-komodo"
 CONFIG_LUMA_EMBEDDED_DTB_MATCH="google,ZUMA PRO KOMODO"
