@@ -2495,6 +2495,35 @@ config CMDLINE_FORCE
 
 endchoice
 
+config LUMA_EMBEDDED_DTB_HANDOFF
+	bool "Luma embedded device-tree handoff"
+	depends on ARM64
+	help
+	  Link the selected Luma device tree into the kernel and use it instead
+	  of the prior-stage FDT on the board named by LUMA_EMBEDDED_DTB_MATCH.
+	  Every other board boots with its own FDT, so a kernel built with this
+	  option still runs everywhere. On the matching board the original FDT
+	  remains available inside the kernel for read-only hardware
+	  provisioning data.
+
+config LUMA_EMBEDDED_DTB
+	string "Device tree embedded by the Luma diagnostic boot"
+	depends on LUMA_EMBEDDED_DTB_HANDOFF
+	default "exynos/google/zumapro-komodo"
+	help
+	  Path of the DTB, relative to arch/arm64/boot/dts and without the
+	  .dtb suffix, that LUMA_EMBEDDED_DTB_HANDOFF links into the kernel.
+
+config LUMA_EMBEDDED_DTB_MATCH
+	string "Bootloader root compatible that selects the embedded device tree"
+	depends on LUMA_EMBEDDED_DTB_HANDOFF
+	default ""
+	help
+	  The embedded device tree is used only when the root node of the FDT
+	  passed by the bootloader is compatible with this string, for example
+	  "google,ZUMA HUSKY" for the Pixel 8 Pro's stock bootloader. Empty
+	  means never: every board keeps its own FDT.
+
 config EFI_STUB
 	bool
 
