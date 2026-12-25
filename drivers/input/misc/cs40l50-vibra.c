@@ -34,6 +34,24 @@
 #define CS40L50_OWT_NEXT		0x2805C3C
 #define CS40L50_EFFECTS_MAX		1
 
+/* CS40L26 */
+#define CS40L26_RAM_INDEX_END		0x100007F
+#define CS40L26_ROM_INDEX_END		0x1800026
+#define CS40L26_BUZZ_INDEX		0x1800081
+#define CS40L26_BUZZ_SLOTS		5
+#define CS40L26_BUZZ_FREQ_HZ		160
+#define CS40L26_BUZZ_PERIOD_MIN_MS	4
+#define CS40L26_BUZZ_PERIOD_MAX_MS	10
+#define CS40L26_BUZZ_LEVEL_MAX		0xFF
+#define CS40L26_BUZZ_MAX_MS		10000
+#define CS40L26_EFFECTS_MAX		8
+/* Factory wavetable: a crisp pulse with active braking beats a short sine */
+#define CS40L26_WAVE_CLICK		2
+#define CS40L26_WAVE_TICK		9
+#define CS40L26_TICK_MAX_MS		12
+#define CS40L26_CLICK_MAX_MS		30
+#define CS40L26_CLICK_TIMEOUT_MS	100
+
 /* GPIO */
 #define CS40L50_GPIO_NUM_MASK		GENMASK(14, 12)
 #define CS40L50_GPIO_EDGE_MASK		BIT(15)
@@ -45,6 +63,8 @@ enum cs40l50_bank_type {
 	CS40L50_WVFRM_BANK_ROM,
 	CS40L50_WVFRM_BANK_OWT,
 	CS40L50_WVFRM_BANK_NUM,
+	/* Not selectable through custom data: sine, rumble, constant */
+	CS40L50_WVFRM_BANK_BUZZ = CS40L50_WVFRM_BANK_NUM,
 };
 
 /* Describes an area in DSP memory populated by effects */
@@ -59,7 +79,10 @@ struct cs40l50_effect {
 	struct list_head list;
 	u32 gpio_reg;
 	u32 index;
+	int buzz_slot;
 	int id;
+	u32 timeout;
+	u8 level;
 };
 
 /* Describes haptic interface of loaded DSP firmware */
@@ -72,6 +95,9 @@ struct cs40l50_vibra_dsp {
 	u32 push_owt_cmd;
 	u32 delete_owt_cmd;
 	u32 stop_cmd;
+	/* Buzz generator (CS40L26): sine, rumble and constant effects */
+	u32 buzz_base_reg;
+	u32 timeout_reg;
 	int (*write)(struct device *dev, struct regmap *regmap, u32 val);
 };
 
@@ -83,6 +109,22 @@ struct cs40l50_vibra {
 	struct workqueue_struct *vib_wq;
 	struct list_head effect_head;
 	struct cs40l50_vibra_dsp dsp;
+	unsigned long buzz_slots;
+	struct cs40l50 *cs40l50;
+	u8 gain;
+};
+
+/* Attenuation in quarter decibels (Q21.2) for a strength in percent */
+static const u16 cs40l26_attenuation[101] = {
+	400, 160, 136, 122, 112, 104, 98, 92, 88, 84, 80, 77,
+	74, 71, 68, 66, 64, 62, 60, 58, 56, 54, 53, 51,
+	50, 48, 47, 45, 44, 43, 42, 41, 40, 39, 37, 36,
+	35, 35, 34, 33, 32, 31, 30, 29, 29, 28, 27, 26,
+	26, 25, 24, 23, 23, 22, 21, 21, 20, 20, 19, 18,
+	18, 17, 17, 16, 16, 15, 14, 14, 13, 13, 12, 12,
+	11, 11, 10, 10, 10, 9, 9, 8, 8, 7, 7, 6,
+	6, 6, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2,
+	1, 1, 1, 0, 0,
 };
 
 struct cs40l50_work {
@@ -91,6 +133,11 @@ struct cs40l50_work {
 	struct work_struct work;
 	s16 *custom_data;
 	int custom_len;
+	u32 buzz_freq;
+	u32 buzz_level;
+	u32 buzz_duration;
+	u32 length;
+	int wave;
 	int count;
 	int error;
 };
@@ -110,6 +157,24 @@ static struct cs40l50_bank cs40l50_banks[] = {
 		.type =		CS40L50_WVFRM_BANK_OWT,
 		.base_index =	CS40L50_RTH_INDEX_START,
 		.max_index =	CS40L50_RTH_INDEX_END,
+	},
+};
+
+static struct cs40l50_bank cs40l26_banks[] = {
+	{
+		.type =		CS40L50_WVFRM_BANK_RAM,
+		.base_index =	CS40L50_RAM_INDEX_START,
+		.max_index =	CS40L26_RAM_INDEX_END,
+	},
+	{
+		.type =		CS40L50_WVFRM_BANK_ROM,
+		.base_index =	CS40L50_ROM_INDEX_START,
+		.max_index =	CS40L26_ROM_INDEX_END,
+	},
+	{
+		.type =		CS40L50_WVFRM_BANK_OWT,
+		.base_index =	CS40L50_RTH_INDEX_START,
+		.max_index =	CS40L50_RTH_INDEX_START,
 	},
 };
 
@@ -150,6 +215,11 @@ static int cs40l50_effect_bank_set(struct cs40l50_work *work_data,
 		effect->type = CS40L50_WVFRM_BANK_OWT;
 	else
 		effect->type = bank_type;
+
+	if (effect->type == CS40L50_WVFRM_BANK_OWT && !work_data->vib->dsp.owt_base_reg) {
+		dev_err(work_data->vib->dev, "Open wavetable not supported\n");
+		return -EOPNOTSUPP;
+	}
 
 	return 0;
 }
@@ -194,6 +264,9 @@ static int cs40l50_effect_gpio_mapping_set(struct cs40l50_work *work_data,
 {
 	u16 gpio_edge, gpio_num, button = work_data->effect->trigger.button;
 	struct cs40l50_vibra *vib = work_data->vib;
+
+	if (button && !vib->dsp.gpio_base_reg)
+		return -EOPNOTSUPP;
 
 	if (button) {
 		gpio_num = FIELD_GET(CS40L50_GPIO_NUM_MASK, button);
@@ -261,6 +334,46 @@ static int cs40l50_upload_owt(struct cs40l50_work *work_data)
 	return 0;
 }
 
+static int cs40l50_buzz_set(struct cs40l50_work *work_data, struct cs40l50_effect *effect,
+			    bool has_slot)
+{
+	struct cs40l50_vibra *vib = work_data->vib;
+	u32 reg;
+	int slot, error;
+
+	if (has_slot) {
+		slot = effect->buzz_slot;
+	} else {
+		slot = find_first_zero_bit(&vib->buzz_slots, CS40L26_BUZZ_SLOTS);
+		if (slot >= CS40L26_BUZZ_SLOTS) {
+			dev_err(vib->dev, "No free buzz slot\n");
+			return -ENOSPC;
+		}
+	}
+
+	/* Buzz 1 is the OTP buzz; slots map to buzz 2 to 6 */
+	reg = vib->dsp.buzz_base_reg + (slot + 1) * 3 * sizeof(u32);
+
+	error = regmap_write(vib->regmap, reg, work_data->buzz_freq);
+	if (error)
+		return error;
+
+	error = regmap_write(vib->regmap, reg + sizeof(u32), work_data->buzz_level);
+	if (error)
+		return error;
+
+	error = regmap_write(vib->regmap, reg + 2 * sizeof(u32), work_data->buzz_duration);
+	if (error)
+		return error;
+
+	set_bit(slot, &vib->buzz_slots);
+	effect->buzz_slot = slot;
+	effect->type = CS40L50_WVFRM_BANK_BUZZ;
+	effect->index = CS40L26_BUZZ_INDEX + slot;
+
+	return 0;
+}
+
 static void cs40l50_add_worker(struct work_struct *work)
 {
 	struct cs40l50_work *work_data = container_of(work, struct cs40l50_work, work);
@@ -286,13 +399,32 @@ static void cs40l50_add_worker(struct work_struct *work)
 		is_new = true;
 	}
 
-	error = cs40l50_effect_bank_set(work_data, effect);
-	if (error)
-		goto err_free;
+	effect->level = 100;
+	effect->timeout = work_data->length;
+	if (!work_data->custom_data && work_data->wave) {
+		if (!is_new && effect->type == CS40L50_WVFRM_BANK_BUZZ)
+			clear_bit(effect->buzz_slot, &vib->buzz_slots);
+		effect->type = CS40L50_WVFRM_BANK_RAM;
+		effect->index = CS40L50_RAM_INDEX_START + work_data->wave;
+		effect->level = DIV_ROUND_UP(work_data->buzz_level * 100, CS40L26_BUZZ_LEVEL_MAX);
+		effect->timeout = CS40L26_CLICK_TIMEOUT_MS;
+	} else if (!work_data->custom_data) {
+		error = cs40l50_buzz_set(work_data, effect,
+					 !is_new && effect->type == CS40L50_WVFRM_BANK_BUZZ);
+		if (error)
+			goto err_free;
+	} else {
+		if (!is_new && effect->type == CS40L50_WVFRM_BANK_BUZZ)
+			clear_bit(effect->buzz_slot, &vib->buzz_slots);
 
-	error = cs40l50_effect_index_set(work_data, effect);
-	if (error)
-		goto err_free;
+		error = cs40l50_effect_bank_set(work_data, effect);
+		if (error)
+			goto err_free;
+
+		error = cs40l50_effect_index_set(work_data, effect);
+		if (error)
+			goto err_free;
+	}
 
 	error = cs40l50_effect_gpio_mapping_set(work_data, effect);
 	if (error)
@@ -302,6 +434,8 @@ static void cs40l50_add_worker(struct work_struct *work)
 		error = cs40l50_upload_owt(work_data);
 err_free:
 	if (is_new) {
+		if (error && effect->type == CS40L50_WVFRM_BANK_BUZZ)
+			clear_bit(effect->buzz_slot, &vib->buzz_slots);
 		if (error)
 			kfree(effect);
 		else
@@ -313,12 +447,77 @@ err_exit:
 	work_data->error = error;
 }
 
+/* Map sine, rumble and constant effects onto the buzz generator */
+static int cs40l50_buzz_params(struct cs40l50_vibra *vib, struct ff_effect *effect,
+			       struct cs40l50_work *work_data)
+{
+	unsigned int level, period, length = effect->replay.length;
+
+	/* Resonance, where the motor needs the least drive */
+	work_data->buzz_freq = vib->cs40l50->cal[CS40L26_CAL_F0] >> CS40L26_F0_SHIFT;
+	if (!work_data->buzz_freq)
+		work_data->buzz_freq = CS40L26_BUZZ_FREQ_HZ;
+
+	switch (effect->type) {
+	case FF_RUMBLE:
+		level = max(effect->u.rumble.strong_magnitude,
+			    effect->u.rumble.weak_magnitude) >> 8;
+		break;
+	case FF_CONSTANT:
+		level = abs(effect->u.constant.level) >> 7;
+		break;
+	case FF_PERIODIC:
+		level = abs(effect->u.periodic.magnitude) >> 7;
+		/* Periods the motor cannot follow play at resonance */
+		period = effect->u.periodic.period;
+		if (period >= CS40L26_BUZZ_PERIOD_MIN_MS && period <= CS40L26_BUZZ_PERIOD_MAX_MS)
+			work_data->buzz_freq = 1000 / period;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (!length || length > CS40L26_BUZZ_MAX_MS)
+		length = CS40L26_BUZZ_MAX_MS;
+
+	work_data->buzz_level = umin(level, CS40L26_BUZZ_LEVEL_MAX);
+	work_data->length = length;
+	work_data->wave = 0;
+	if (length <= CS40L26_TICK_MAX_MS)
+		work_data->wave = CS40L26_WAVE_TICK;
+	else if (length <= CS40L26_CLICK_MAX_MS)
+		work_data->wave = CS40L26_WAVE_CLICK;
+	/* The firmware counts buzz duration in 4 ms steps */
+	work_data->buzz_duration = DIV_ROUND_UP(length, 4);
+
+	return 0;
+}
+
 static int cs40l50_add(struct input_dev *dev, struct ff_effect *effect,
 		       struct ff_effect *old)
 {
 	struct ff_periodic_effect *periodic = &effect->u.periodic;
 	struct cs40l50_vibra *vib = input_get_drvdata(dev);
-	struct cs40l50_work work_data;
+	struct cs40l50_work work_data = { };
+	bool buzz;
+
+	buzz = effect->type == FF_RUMBLE || effect->type == FF_CONSTANT ||
+	       (effect->type == FF_PERIODIC && periodic->waveform == FF_SINE);
+
+	if (buzz && vib->dsp.buzz_base_reg) {
+		work_data.error = cs40l50_buzz_params(vib, effect, &work_data);
+		if (work_data.error)
+			return work_data.error;
+
+		work_data.vib = vib;
+		work_data.effect = effect;
+		INIT_WORK_ONSTACK(&work_data.work, cs40l50_add_worker);
+		queue_work(vib->vib_wq, &work_data.work);
+		flush_work(&work_data.work);
+		destroy_work_on_stack(&work_data.work);
+
+		return work_data.error;
+	}
 
 	if (effect->type != FF_PERIODIC || periodic->waveform != FF_CUSTOM) {
 		dev_err(vib->dev, "Type (%#X) or waveform (%#X) unsupported\n",
@@ -339,6 +538,7 @@ static int cs40l50_add(struct input_dev *dev, struct ff_effect *effect,
 		return PTR_ERR(work_data.custom_data);
 
 	work_data.custom_len = effect->u.periodic.custom_len;
+	work_data.length = effect->replay.length;
 	work_data.vib = vib;
 	work_data.effect = effect;
 	INIT_WORK_ONSTACK(&work_data.work, cs40l50_add_worker);
@@ -363,6 +563,13 @@ static void cs40l50_start_worker(struct work_struct *work)
 		goto err_free;
 
 	start_effect = cs40l50_find_effect(work_data->effect->id, &vib->effect_head);
+	if (start_effect && vib->dsp.timeout_reg)
+		regmap_write(vib->regmap, vib->dsp.timeout_reg,
+			     start_effect->timeout);
+	if (start_effect && vib->cs40l50->attn_reg)
+		regmap_write(vib->regmap, vib->cs40l50->attn_reg,
+			     cs40l26_attenuation[vib->gain * start_effect->level *
+						 vib->cs40l50->gain_limit / 10000]);
 	if (start_effect) {
 		while (--work_data->count >= 0) {
 			vib->dsp.write(vib->dev, vib->regmap, start_effect->index);
@@ -418,6 +625,14 @@ static int cs40l50_playback(struct input_dev *dev, int effect_id, int val)
 	return 0;
 }
 
+/* Takes effect with the next playback */
+static void cs40l50_set_gain(struct input_dev *dev, u16 gain)
+{
+	struct cs40l50_vibra *vib = input_get_drvdata(dev);
+
+	vib->gain = DIV_ROUND_UP(gain * 100, 0xFFFF);
+}
+
 static void cs40l50_erase_worker(struct work_struct *work)
 {
 	struct cs40l50_work *work_data = container_of(work, struct cs40l50_work, work);
@@ -455,6 +670,9 @@ static void cs40l50_erase_worker(struct work_struct *work)
 			    owt_effect->index > erase_effect->index)
 				owt_effect->index--;
 	}
+
+	if (erase_effect->type == CS40L50_WVFRM_BANK_BUZZ)
+		clear_bit(erase_effect->buzz_slot, &vib->buzz_slots);
 
 	list_del(&erase_effect->list);
 	kfree(erase_effect);
@@ -500,6 +718,8 @@ static int cs40l50_vibra_probe(struct platform_device *pdev)
 	vib->dev = cs40l50->dev;
 	vib->regmap = cs40l50->regmap;
 	vib->dsp = cs40l50_dsp;
+	vib->cs40l50 = cs40l50;
+	vib->gain = 100;
 
 	vib->input = devm_input_allocate_device(vib->dev);
 	if (!vib->input)
@@ -513,7 +733,22 @@ static int cs40l50_vibra_probe(struct platform_device *pdev)
 	input_set_capability(vib->input, EV_FF, FF_PERIODIC);
 	input_set_capability(vib->input, EV_FF, FF_CUSTOM);
 
-	error = input_ff_create(vib->input, CS40L50_EFFECTS_MAX);
+	if (cs40l50->variant->type == CS40L26) {
+		vib->dsp.banks = cs40l26_banks;
+		vib->dsp.gpio_base_reg = 0;
+		vib->dsp.owt_base_reg = 0;
+		vib->dsp.buzz_base_reg = cs40l50->buzz_reg;
+		vib->dsp.timeout_reg = cs40l50->timeout_reg;
+		vib->input->name = "cs40l26_vibra";
+
+		input_set_capability(vib->input, EV_FF, FF_SINE);
+		input_set_capability(vib->input, EV_FF, FF_RUMBLE);
+		input_set_capability(vib->input, EV_FF, FF_CONSTANT);
+		input_set_capability(vib->input, EV_FF, FF_GAIN);
+	}
+
+	error = input_ff_create(vib->input, cs40l50->variant->type == CS40L26 ?
+				CS40L26_EFFECTS_MAX : CS40L50_EFFECTS_MAX);
 	if (error) {
 		dev_err(vib->dev, "Failed to create input device\n");
 		return error;
@@ -522,6 +757,8 @@ static int cs40l50_vibra_probe(struct platform_device *pdev)
 	vib->input->ff->upload = cs40l50_add;
 	vib->input->ff->playback = cs40l50_playback;
 	vib->input->ff->erase = cs40l50_erase;
+	if (cs40l50->variant->type == CS40L26)
+		vib->input->ff->set_gain = cs40l50_set_gain;
 
 	INIT_LIST_HEAD(&vib->effect_head);
 

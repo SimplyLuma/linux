@@ -275,8 +275,8 @@ config MFD_CS40L50_I2C
 	select MFD_CS40L50_CORE
 	depends on I2C
 	help
-	  Select this to support the Cirrus Logic CS40L50 Haptic
-	  Driver over I2C.
+	  Select this to support the Cirrus Logic CS40L50 and CS40L26
+	  Haptic Drivers over I2C.
 
 	  This driver can be built as a module. If built as a module it will be
 	  called "cs40l50-i2c".
@@ -287,8 +287,8 @@ config MFD_CS40L50_SPI
 	select MFD_CS40L50_CORE
 	depends on SPI
 	help
-	  Select this to support the Cirrus Logic CS40L50 Haptic
-	  Driver over SPI.
+	  Select this to support the Cirrus Logic CS40L50 and CS40L26
+	  Haptic Drivers over SPI.
 
 	  This driver can be built as a module. If built as a module it will be
 	  called "cs40l50-spi".

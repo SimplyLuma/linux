@@ -163,7 +163,7 @@ config INPUT_CS40L50_VIBRA
 	depends on MFD_CS40L50_CORE
 	help
 	  Say Y here to enable support for Cirrus Logic's CS40L50
-	  haptic driver.
+	  and CS40L26 haptic drivers.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called cs40l50-vibra.
