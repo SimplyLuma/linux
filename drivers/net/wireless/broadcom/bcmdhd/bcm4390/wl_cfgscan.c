@@ -4938,11 +4938,9 @@ wl_priortize_scan_over_listen(struct bcm_cfg80211 *cfg,
 
 #if defined(WL_CFG80211_P2P_DEV_IF)
 s32
-/* NOTE(mainline): 7.3: cfg80211 now assigns the cookie itself (via
- * cfg80211_assign_cookie()) and passes it by value; the driver must echo it
- * in the ready/expired events instead of generating its own. */
+/* 7.2 cfg80211 passes the cookie by pointer; the driver assigns it. */
 wl_cfgscan_remain_on_channel(struct wiphy *wiphy, bcm_struct_cfgdev *cfgdev,
-	struct ieee80211_channel *channel, unsigned int duration, u64 cookie,
+	struct ieee80211_channel *channel, unsigned int duration, u64 *cookie_out,
 	const u8 *rx_addr)
 #else
 s32
@@ -4957,6 +4955,11 @@ wl_cfgscan_remain_on_channel(struct wiphy *wiphy, bcm_struct_cfgdev *cfgdev,
 	struct net_device *ndev = NULL;
 	struct bcm_cfg80211 *cfg = wiphy_priv(wiphy);
 	struct wireless_dev *wdev;
+	static atomic64_t roc_cookie = ATOMIC64_INIT(1);
+	u64 cookie = (u64)atomic64_inc_return(&roc_cookie);
+
+	if (cookie_out)
+		*cookie_out = cookie;
 
 	RETURN_EIO_IF_NOT_UP(cfg);
 
