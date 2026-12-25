@@ -158,8 +158,7 @@ static int configure(void)
 		ret = titan_scp_sensor_region(r->id, &r->base, &size);
 		if (ret)
 			return ret;
-		if (r->base < 0x8f000000 || r->base >= 0x8f3a0000 ||
-		    size > 0x8f3a0000 - r->base || size < RING_HEADER + 2 * r->stride)
+		if (size < RING_HEADER + 2 * r->stride)
 			return -EINVAL;
 		r->io = ioremap_wc(r->base, size);
 		if (!r->io)

@@ -91,13 +91,14 @@ int titan_log_prepare(struct titan_logger *log, void __iomem *tcm, phys_addr_t b
 {
 	unsigned int i;
 
-	if (!tcm || base != TITAN_LOG_BASE || size != TITAN_LOG_SIZE ||
+	if (!tcm || !base || size != TITAN_LOG_SIZE ||
 	    LOG_DATA + LOG_CAPACITY >= size || !titan_log_layout_valid(log->layout))
 		return -EINVAL;
 	log->dram = ioremap_wc(base, size);
 	if (!log->dram)
 		return -ENOMEM;
 	log->tcm = tcm;
+	log->base = base;
 	INIT_DELAYED_WORK(&log->snapshot, snapshot_work);
 	for (i = 0; i < ARRAY_SIZE(log_header); i++)
 		writel(log_header[i], log->dram + i * 4);

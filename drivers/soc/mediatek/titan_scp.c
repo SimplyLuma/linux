@@ -85,17 +85,18 @@ module_param_cb(logger_ack, &logger_ops, &logger_ack, 0600);
 static phys_addr_t region_base[20];
 static u32 region_size[20];
 
-static bool titan_scp_region(struct device_node *scp, int index,
-			     phys_addr_t base, phys_addr_t size)
+/* The bootloader places both; their address differs between firmware versions. */
+static phys_addr_t titan_scp_region(struct device_node *scp, int index, phys_addr_t size)
 {
 	struct device_node *node __free(device_node) =
 		of_parse_phandle(scp, "memory-region", index);
 	struct reserved_mem *mem;
 
 	if (!node || !of_property_read_bool(node, "no-map"))
-		return false;
+		return 0;
 	mem = of_reserved_mem_lookup(node);
-	return mem && mem->base == base && mem->size == size;
+	return mem && mem->size >= size && !upper_32_bits(mem->base + mem->size) ?
+	       mem->base : 0;
 }
 
 static int titan_scp_validate(void)
@@ -107,12 +108,15 @@ static int titan_scp_validate(void)
 		[12] = 0x100, [19] = 0x200,
 	};
 	struct device_node *scp __free(device_node) = of_find_node_by_path("/scp@1c400000");
+	phys_addr_t share, firmware;
 	u32 table[36], used = 0;
 	unsigned int i, id;
 
-	if (!scp || of_device_is_available(scp) ||
-	    !titan_scp_region(scp, 0, 0x8f000000, 0x3a0000) ||
-	    !titan_scp_region(scp, 1, 0xb8000000, 0x2300000) ||
+	if (!scp || of_device_is_available(scp))
+		return -EINVAL;
+	share = titan_scp_region(scp, 0, 0x3a0000);
+	firmware = titan_scp_region(scp, 1, 0x2300000);
+	if (!share || !firmware ||
 	    of_property_match_string(scp, "secure-dump", "enable") != 0 ||
 	    of_property_match_string(scp, "scp-skip-coredump", "enable") != 0 ||
 	    of_property_count_u32_elems(scp, "scp-mem-tbl") != ARRAY_SIZE(table) ||
@@ -125,15 +129,15 @@ static int titan_scp_validate(void)
 		    table[i + 1] != sizes[id] || table[i + 2] ||
 		    sizes[id] > 0x3a0000 - used)
 			return -EINVAL;
-		region_base[id] = 0x8f000000 + used;
+		region_base[id] = share + used;
 		region_size[id] = sizes[id];
 		used += sizes[id];
 	}
 	if (table[0] || used != 0x381b00)
 		return -EINVAL;
 
-	pr_info("titan_scp: share 0x8f000000+0x3a0000 used %#x firmware 0xb8000000+0x2300000\n",
-		used);
+	pr_info("titan_scp: share %pa+0x3a0000 used %#x firmware %pa+0x2300000\n",
+		&share, used, &firmware);
 	return 0;
 }
 
@@ -311,7 +315,7 @@ static int awake(u32 bit)
 static void publish_logger_slot(void)
 {
 	lockdep_assert_held(&state_lock);
-	writel(TITAN_LOG_BASE, logger.tcm + TITAN_LOG_SLOT);
+	writel(lower_32_bits(logger.base), logger.tcm + TITAN_LOG_SLOT);
 	dsb(sy);
 	WRITE_ONCE(logger.pending, true);
 	pr_debug("titan_scp: logger TCM slot published at %llu ns\n", ktime_get_ns());
@@ -355,7 +359,7 @@ static int capture_logger(struct mailbox *box, u64 now)
 
 static int reply_logger(void)
 {
-	static const u32 reply[] = { TITAN_LOG_INIT, TITAN_LOG_BASE, TITAN_LOG_SIZE, 0, 0, 0 };
+	const u32 reply[] = { TITAN_LOG_INIT, lower_32_bits(logger.base), TITAN_LOG_SIZE, 0, 0, 0 };
 	struct mailbox *box = &boxes[1];
 	unsigned int i;
 
