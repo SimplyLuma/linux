@@ -127,6 +127,10 @@ static const struct linear_range mt6375_ichg_range =
 static const struct linear_range mt6375_ieoc_range =
 	LINEAR_RANGE(100000, 0x01, 0x0f, 50000);
 
+static unsigned int max_input_ua = MT6375_AICR_MAX_UA;
+module_param(max_input_ua, uint, 0600);
+MODULE_PARM_DESC(max_input_ua, "Take at most this much from a source, in uA; not below 500000");
+
 struct mt6375_chg {
 	struct device *dev;
 	struct regmap *regmap;
@@ -139,6 +143,7 @@ struct mt6375_chg {
 	int health;
 	unsigned int bc12_ua;	/* what the BC1.2 port type allows */
 	unsigned int typec_ua;	/* what the Type-C port allows, 0 if unknown */
+	unsigned int max_ua;	/* max_input_ua when the limits were last set */
 	bool protection_ok;	/* OVP and watchdog are set as on stock */
 	bool faulted;		/* OVP or watchdog event: no charging until reboot */
 	bool inhibited;		/* the Type-C port has not allowed charging */
@@ -195,8 +200,9 @@ static int mt6375_chg_set_current(struct mt6375_chg *chg, unsigned int bc12_ua)
 	int ret;
 
 	chg->bc12_ua = bc12_ua;
+	chg->max_ua = clamp(READ_ONCE(max_input_ua), MT6375_SDP_UA, MT6375_AICR_MAX_UA);
 	if (chg->online && chg->protection_ok && chg->temp_valid && chg->typec_ua)
-		uA = min(max(bc12_ua, chg->typec_ua), MT6375_AICR_MAX_UA);
+		uA = min(max(bc12_ua, chg->typec_ua), chg->max_ua);
 	ichg = min_t(unsigned int, uA, chg->cool ? MT6375_COOL_ICHG_UA :
 						   MT6375_ICHG_MAX_UA);
 	ret = mt6375_chg_write(chg, MT6375_REG_CHG_AICR, MT6375_AICR_MASK,
@@ -477,7 +483,9 @@ static void mt6375_chg_temp_work(struct work_struct *work)
 	valid = known && health == POWER_SUPPLY_HEALTH_GOOD;
 
 	changed = chg->policy_retry || health != chg->health ||
-		  valid != chg->temp_valid || cool != chg->cool;
+		  valid != chg->temp_valid || cool != chg->cool ||
+		  chg->max_ua != clamp(READ_ONCE(max_input_ua), MT6375_SDP_UA,
+				       MT6375_AICR_MAX_UA);
 	if (changed) {
 		chg->cool = cool;
 		chg->temp_valid = valid;
