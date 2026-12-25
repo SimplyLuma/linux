@@ -4925,6 +4925,13 @@ static void tcpm_partner_source_caps_reset(struct tcpm_port *port)
 	port->spr_avs_data.active = false;
 }
 
+/* A sink without PD whose controller keeps Rd applied all the time. */
+static bool tcpm_port_is_static_sink(struct tcpm_port *port)
+{
+	return port->tcpc->static_rd && port->port_type == TYPEC_PORT_SNK &&
+	       !port->pd_supported;
+}
+
 static void tcpm_reset_port(struct tcpm_port *port)
 {
 	tcpm_enable_auto_vbus_discharge(port, false);
@@ -4933,6 +4940,8 @@ static void tcpm_reset_port(struct tcpm_port *port)
 	port->vdm_sm_running = false;
 	tcpm_unregister_altmodes(port);
 	tcpm_typec_disconnect(port);
+	if (tcpm_port_is_static_sink(port))
+		typec_set_pwr_opmode(port->typec_port, TYPEC_PWR_MODE_USB);
 	port->attached = false;
 	port->pd_capable = false;
 	port->pps_data.supported = false;
@@ -5467,8 +5476,13 @@ static void run_state_machine(struct tcpm_port *port)
 			break;
 		}
 		tcpm_set_cc(port, TYPEC_CC_RD);
-		if (port->port_type == TYPEC_PORT_DRP)
+		if (port->port_type == TYPEC_PORT_DRP) {
 			tcpm_set_state(port, SRC_UNATTACHED, PD_T_DRP_SRC);
+		} else if (tcpm_port_is_static_sink(port)) {
+			/* Rp that was there before the reset raises no event. */
+			tcpm_vbus_change(port);
+			tcpm_cc_change(port);
+		}
 		break;
 	case SNK_ATTACH_WAIT:
 		if (tcpm_port_is_debug_sink(port))
@@ -6483,10 +6497,15 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 		if (!port->auto_vbus_discharge_enabled && tcpm_port_is_disconnected(port))
 			tcpm_set_state(port, unattached_state(port), 0);
 		else if (!port->pd_capable &&
-			 (cc1 != old_cc1 || cc2 != old_cc2))
+			 (cc1 != old_cc1 || cc2 != old_cc2)) {
 			tcpm_set_current_limit(port,
 					       tcpm_get_current_limit(port),
 					       5000);
+			if (tcpm_port_is_static_sink(port))
+				typec_set_pwr_opmode(port->typec_port,
+						     tcpm_get_pwr_opmode(port->polarity ?
+									 cc2 : cc1));
+		}
 		break;
 
 	case AUDIO_ACC_ATTACHED:
