@@ -49,6 +49,47 @@ config EXYNOS_PMU_ARM_DRIVERS
 	bool "Exynos PMU ARMv7-specific driver extensions" if COMPILE_TEST
 	depends on EXYNOS_PMU
 
+config EXYNOS_SLC
+	tristate "Exynos System Level Cache (SLC) partition manager"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on EXYNOS_ACPM_PROTOCOL
+	help
+	  The System Level Cache on Google Tensor (gs101 and derivatives) SoCs
+	  is partitioned and managed by the APM firmware over ACPM. This driver
+	  owns the SLC ACPM channel, describes the partitions from device tree,
+	  and lets bus masters (e.g. the GPU) enable a partition and retrieve the
+	  PBHA to tag their traffic with.
+
+config EXYNOS_S2MPU
+	tristate "Exynos Stage-2 Memory Protection Unit (S2MPU) driver"
+	depends on ARCH_EXYNOS || ((ARM || ARM64) && COMPILE_TEST)
+	help
+	  The S2MPU is a bus-master firewall in front of a device's DMA path
+	  on Exynos/Google (gs101 and derivatives) SoCs. Out of reset it blocks
+	  the master until its protection table is programmed. This driver puts
+	  the unit into passthrough so the master (e.g. the GPU) can reach
+	  memory, which is required to bring such masters up on these SoCs.
+
+config S2MPG1415_METER
+	tristate "S2MPG14/S2MPG15 on-device power monitoring"
+	depends on MFD_SEC_ACPM || COMPILE_TEST
+	depends on DEBUG_FS
+	help
+	  Per-rail power measurement from the twelve meter channels in each of
+	  the S2MPG14/S2MPG15 PMICs found on Google gs101-derived SoCs. Reports
+	  average microwatts per rail (CPU clusters, GPU, MIF, INT, TPU, ...)
+	  through debugfs, which is what makes idle power attributable rather
+	  than guessed at from battery current.
+
+config EXYNOS_GSA
+	tristate "Google GSA security-core mailbox driver"
+	depends on ARCH_EXYNOS || ((ARM || ARM64) && COMPILE_TEST)
+	help
+	  The GSA (Google Security Algorithm subsystem) is the always-running
+	  root of trust on Tensor (gs101 and derivatives) SoCs. This driver
+	  opens the AP<->GSA mailbox so the AP can issue commands to it, such as
+	  authenticating and loading coprocessor firmware (e.g. for the AOC).
+
 config SAMSUNG_PM_CHECK
 	bool "S3C2410 PM Suspend Memory CRC"
 	depends on PM && (ARCH_S3C64XX || ARCH_S5PV210)
@@ -75,4 +116,19 @@ config SAMSUNG_PM_CHECK_CHUNKSIZE
 config EXYNOS_REGULATOR_COUPLER
 	bool "Exynos SoC Regulator Coupler" if COMPILE_TEST
 	depends on ARCH_EXYNOS || COMPILE_TEST
+
+config EXYNOS_CP_POWER
+	tristate "Exynos modem (CP) power/reset sequencer"
+	depends on OF && GPIOLIB && SPMI
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	select REGMAP_SPMI
+	help
+	  Power/reset sequencer for the Exynos modem (CP).  It owns the AP2CP
+	  rail GPIOs and drives the CP PMIC and the S5910 DCXO buffer over SPMI,
+	  so the PCIe root complex that hosts the modem endpoint can delegate CP
+	  warm reset and cold power cycling.  Say Y here on Tensor (zuma/zumapro)
+	  modem platforms.
+
+	  This driver can also be built as a module; if so, the module will be
+	  called exynos-cp-power.
 endif

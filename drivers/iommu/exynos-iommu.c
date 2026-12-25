@@ -171,6 +171,23 @@ static u32 lv2ent_offset(sysmmu_iova_t iova)
 #define REG_V7_CAPA1		0x874
 #define REG_V7_CTRL_VM		0x8000
 
+/* v9.x registers (VM0 context) */
+#define REG_V9_CTRL_VM				0x8000
+#define REG_V9_ALL_INV_VM			0x8010
+#define REG_V9_RANGE_INV_START_VPN_VM		0x8020
+#define REG_V9_RANGE_INV_END_VPN_AND_TRIG_VM	0x8024
+#define REG_V9_INT_STATUS_VM			0x8060
+#define REG_V9_INT_CLEAR_VM			0x8064
+#define REG_V9_FAULT_VA_VM			0x8070
+#define REG_V9_FAULT_INFO0_VM			0x8074
+#define REG_V9_CONTEXT0_CFG_FLPT_BASE_VM	0x8404
+#define REG_V9_CONTEXT0_CFG_ATTRIBUTE_VM	0x8408
+
+#define CFG_QOS_OVERRIDE			BIT(11)
+#define CFG_PT_CACHEABLE_SHIFT			16
+#define CFG_PT_CACHEABLE_MASK			GENMASK(19, CFG_PT_CACHEABLE_SHIFT)
+#define CFG_PT_CACHEABLE_NORMAL_NC		(0x2 << CFG_PT_CACHEABLE_SHIFT)
+
 #define has_sysmmu(dev)		(dev_iommu_priv_get(dev) != NULL)
 
 static struct device *dma_dev;
@@ -363,6 +380,29 @@ static int exynos_sysmmu_v7_get_fault_info(struct sysmmu_drvdata *data,
 	return 0;
 }
 
+static int exynos_sysmmu_v9_get_fault_info(struct sysmmu_drvdata *data,
+					   unsigned int itype,
+					   struct sysmmu_fault *fault)
+{
+	static const char * const sysmmu_v9_fault_names[] = {
+		"PTW",
+		"PAGE",
+		"ACCESS PROTECTION",
+		"CONTEXT",
+	};
+	u32 info;
+
+	if (itype >= ARRAY_SIZE(sysmmu_v9_fault_names))
+		return -ENXIO;
+
+	info = readl(SYSMMU_REG(data, fault_info));
+	fault->addr = readl(SYSMMU_REG(data, fault_va));
+	fault->name = sysmmu_v9_fault_names[itype];
+	fault->type = (info & BIT(20)) ? IOMMU_FAULT_WRITE : IOMMU_FAULT_READ;
+
+	return 0;
+}
+
 /* SysMMU v1..v3 */
 static const struct sysmmu_variant sysmmu_v1_variant = {
 	.flush_all	= 0x0c,
@@ -420,13 +460,35 @@ static const struct sysmmu_variant sysmmu_v7_vm_variant = {
 	.get_fault_info	= exynos_sysmmu_v7_get_fault_info,
 };
 
+/* SysMMU v9: VM register layout */
+static const struct sysmmu_variant sysmmu_v9_variant = {
+	.pt_base	= REG_V9_CONTEXT0_CFG_FLPT_BASE_VM,
+	.flush_all	= REG_V9_ALL_INV_VM,
+	.flush_range	= REG_V9_RANGE_INV_END_VPN_AND_TRIG_VM,
+	.flush_start	= REG_V9_RANGE_INV_START_VPN_VM,
+	.int_status	= REG_V9_INT_STATUS_VM,
+	.int_clear	= REG_V9_INT_CLEAR_VM,
+	.fault_va	= REG_V9_FAULT_VA_VM,
+	.fault_info	= REG_V9_FAULT_INFO0_VM,
+
+	.get_fault_info	= exynos_sysmmu_v9_get_fault_info,
+};
+
 static struct exynos_iommu_domain *to_exynos_domain(struct iommu_domain *dom)
 {
 	return container_of(dom, struct exynos_iommu_domain, domain);
 }
 
+/*
+ * v9 has no legacy CTRL/STATUS block handshake (__sysmmu_enable skips it too);
+ * its invalidation registers work on a live MMU, as in the vendor driver.
+ * Polling the old STATUS bit there cost ~2.5 s per MFC buffer teardown, and
+ * a poll that times out skips the flush.
+ */
 static void sysmmu_unblock(struct sysmmu_drvdata *data)
 {
+	if (MMU_MAJ_VER(data->version) == 9)
+		return;
 	writel(CTRL_ENABLE, data->sfrbase + REG_MMU_CTRL);
 }
 
@@ -434,6 +496,8 @@ static bool sysmmu_block(struct sysmmu_drvdata *data)
 {
 	int i = 120;
 
+	if (MMU_MAJ_VER(data->version) == 9)
+		return true;
 	writel(CTRL_BLOCK, data->sfrbase + REG_MMU_CTRL);
 	while ((i > 0) && !(readl(data->sfrbase + REG_MMU_STATUS) & 1))
 		--i;
@@ -456,18 +520,31 @@ static void __sysmmu_tlb_invalidate_entry(struct sysmmu_drvdata *data,
 {
 	unsigned int i;
 
+	if (MMU_MAJ_VER(data->version) >= 9) {
+		/*
+		 * v9 has no single-entry register, so a single page goes
+		 * through the range path as well.  The VPN is in 16-byte
+		 * units and writing the end with bit 0 set triggers.
+		 */
+		writel((iova & SPAGE_MASK) >> 4, SYSMMU_REG(data, flush_start));
+		writel((((iova & SPAGE_MASK) + (num_inv - 1) * SPAGE_SIZE) >> 4) | 1,
+		       SYSMMU_REG(data, flush_range));
+		return;
+	}
+
 	if (MMU_MAJ_VER(data->version) < 5 || num_inv == 1) {
 		for (i = 0; i < num_inv; i++) {
 			writel((iova & SPAGE_MASK) | 1,
 			       SYSMMU_REG(data, flush_entry));
 			iova += SPAGE_SIZE;
 		}
-	} else {
-		writel(iova & SPAGE_MASK, SYSMMU_REG(data, flush_start));
-		writel((iova & SPAGE_MASK) + (num_inv - 1) * SPAGE_SIZE,
-		       SYSMMU_REG(data, flush_end));
-		writel(0x1, SYSMMU_REG(data, flush_range));
+		return;
 	}
+
+	writel(iova & SPAGE_MASK, SYSMMU_REG(data, flush_start));
+	writel((iova & SPAGE_MASK) + (num_inv - 1) * SPAGE_SIZE,
+	       SYSMMU_REG(data, flush_end));
+	writel(0x1, SYSMMU_REG(data, flush_range));
 }
 
 static void __sysmmu_set_ptbase(struct sysmmu_drvdata *data, phys_addr_t pgd)
@@ -527,20 +604,22 @@ static void __sysmmu_get_version(struct sysmmu_drvdata *data)
 	else
 		data->version = MMU_RAW_VER(ver);
 
-	dev_dbg(data->sysmmu, "hardware version: %d.%d\n",
-		MMU_MAJ_VER(data->version), MMU_MIN_VER(data->version));
+	dev_info(data->sysmmu, "hardware version: %d.%d\n",
+		 MMU_MAJ_VER(data->version), MMU_MIN_VER(data->version));
 
 	if (MMU_MAJ_VER(data->version) < 5) {
 		data->variant = &sysmmu_v1_variant;
 	} else if (MMU_MAJ_VER(data->version) < 7) {
 		data->variant = &sysmmu_v5_variant;
-	} else {
+	} else if (MMU_MAJ_VER(data->version) == 7) {
 		if (__sysmmu_has_capa1(data))
 			__sysmmu_get_vcr(data);
 		if (data->has_vcr)
 			data->variant = &sysmmu_v7_vm_variant;
 		else
 			data->variant = &sysmmu_v7_variant;
+	} else if (MMU_MAJ_VER(data->version) == 9) {
+		data->variant = &sysmmu_v9_variant;
 	}
 
 	__sysmmu_disable_clocks(data);
@@ -588,8 +667,20 @@ static irqreturn_t exynos_sysmmu_irq(int irq, void *dev_id)
 		ret = report_iommu_fault(&data->domain->domain, data->master,
 					 fault.addr, fault.type);
 	}
-	if (ret)
-		panic("Unrecoverable System MMU Fault!");
+	if (ret) {
+		/*
+		 * The unit blocks the transaction before raising this, so the
+		 * access never reached memory and unblocking below simply
+		 * aborts it. Panicking loses the fault address printed just
+		 * above along with everything else, which on a board with no
+		 * way to capture a panic means the one piece of information
+		 * worth having is the piece that cannot be read. Report it and
+		 * let the master take the error instead; a driver whose DMA is
+		 * being refused will fail on its own terms and say so.
+		 */
+		dev_err_ratelimited(data->sysmmu,
+				    "fault left unhandled; aborting the access\n");
+	}
 
 out:
 	writel(1 << itype, SYSMMU_REG(data, int_clear));
@@ -609,8 +700,14 @@ static void __sysmmu_disable(struct sysmmu_drvdata *data)
 	clk_enable(data->clk_master);
 
 	spin_lock_irqsave(&data->lock, flags);
-	writel(CTRL_DISABLE, data->sfrbase + REG_MMU_CTRL);
-	writel(0, data->sfrbase + REG_MMU_CFG);
+	if (MMU_MAJ_VER(data->version) == 9) {
+		writel(0, data->sfrbase + REG_V9_CTRL_VM);
+		writel(0, data->sfrbase + REG_V9_CONTEXT0_CFG_FLPT_BASE_VM);
+		__sysmmu_tlb_invalidate(data);
+	} else {
+		writel(CTRL_DISABLE, data->sfrbase + REG_MMU_CTRL);
+		writel(0, data->sfrbase + REG_MMU_CFG);
+	}
 	data->active = false;
 	spin_unlock_irqrestore(&data->lock, flags);
 
@@ -620,6 +717,17 @@ static void __sysmmu_disable(struct sysmmu_drvdata *data)
 static void __sysmmu_init_config(struct sysmmu_drvdata *data)
 {
 	unsigned int cfg;
+
+	if (MMU_MAJ_VER(data->version) == 9) {
+		cfg = readl(data->sfrbase + REG_V9_CONTEXT0_CFG_ATTRIBUTE_VM);
+		cfg &= ~CFG_PT_CACHEABLE_MASK;
+		cfg |= CFG_PT_CACHEABLE_NORMAL_NC;
+		cfg |= CFG_EAP;
+		cfg &= ~CFG_QOS(0xF);
+		cfg |= CFG_QOS_OVERRIDE | CFG_QOS(15);
+		writel(cfg, data->sfrbase + REG_V9_CONTEXT0_CFG_ATTRIBUTE_VM);
+		return;
+	}
 
 	if (data->version <= MAKE_MMU_VER(3, 1))
 		cfg = CFG_LRU | CFG_QOS(15);
@@ -637,6 +745,13 @@ static void __sysmmu_enable_vid(struct sysmmu_drvdata *data)
 {
 	u32 ctrl;
 
+	if (MMU_MAJ_VER(data->version) == 9) {
+		ctrl = readl(data->sfrbase + REG_V9_CTRL_VM);
+		ctrl |= CTRL_VM_ENABLE;
+		writel(ctrl, data->sfrbase + REG_V9_CTRL_VM);
+		return;
+	}
+
 	if (MMU_MAJ_VER(data->version) < 7 || !data->has_vcr)
 		return;
 
@@ -652,11 +767,13 @@ static void __sysmmu_enable(struct sysmmu_drvdata *data)
 	__sysmmu_enable_clocks(data);
 
 	spin_lock_irqsave(&data->lock, flags);
-	writel(CTRL_BLOCK, data->sfrbase + REG_MMU_CTRL);
+	if (!(MMU_MAJ_VER(data->version) == 9))
+		writel(CTRL_BLOCK, data->sfrbase + REG_MMU_CTRL);
 	__sysmmu_init_config(data);
 	__sysmmu_set_ptbase(data, data->pgtable);
 	__sysmmu_enable_vid(data);
-	writel(CTRL_ENABLE, data->sfrbase + REG_MMU_CTRL);
+	if (!(MMU_MAJ_VER(data->version) == 9))
+		writel(CTRL_ENABLE, data->sfrbase + REG_MMU_CTRL);
 	data->active = true;
 	spin_unlock_irqrestore(&data->lock, flags);
 
@@ -752,6 +869,8 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 	}
 
 	data->clk = devm_clk_get_optional(dev, "sysmmu");
+	if (IS_ERR(data->clk) && PTR_ERR(data->clk) == -ENOENT)
+		data->clk = devm_clk_get_optional(dev, "gate");
 	if (IS_ERR(data->clk))
 		return PTR_ERR(data->clk);
 
@@ -774,15 +893,46 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 
 	data->sysmmu = dev;
 	spin_lock_init(&data->lock);
+	platform_set_drvdata(pdev, data);
+
+	/*
+	 * The version register lives inside the block's own power domain, so
+	 * reading it before the domain is powered returns nothing meaningful
+	 * and leaves the driver with no variant and a page-entry shift chosen
+	 * for the wrong generation.  Bring the device up around the read.
+	 * Runtime PM has to be enabled first, and the drvdata set before that,
+	 * since the PM callbacks look it up.
+	 */
+	pm_runtime_enable(dev);
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to power up for version read\n");
+		goto err_pm_disable;
+	}
 
 	__sysmmu_get_version(data);
+
+	/*
+	 * Finish the temporary runtime PM cycle before registering the IOMMU.
+	 * Once registered, of_xlate() may set data->master while a client probe
+	 * can still fail and free its dev->iommu state.  An asynchronous put
+	 * would let the suspend callback race with that transient association.
+	 */
+	pm_runtime_put_sync_suspend(dev);
+
+	if (!data->variant) {
+		ret = dev_err_probe(dev, -ENODEV,
+				    "unrecognised System MMU version %d.%d\n",
+				    MMU_MAJ_VER(data->version),
+				    MMU_MIN_VER(data->version));
+		goto err_pm_disable;
+	}
 
 	ret = iommu_device_sysfs_add(&data->iommu, &pdev->dev, NULL,
 				     dev_name(data->sysmmu));
 	if (ret)
-		return ret;
-
-	platform_set_drvdata(pdev, data);
+		goto err_pm_disable;
 
 	if (PG_ENT_SHIFT < 0) {
 		if (MMU_MAJ_VER(data->version) < 5) {
@@ -811,8 +961,6 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 	if (!dma_dev)
 		dma_dev = &pdev->dev;
 
-	pm_runtime_enable(dev);
-
 	ret = iommu_device_register(&data->iommu, &exynos_iommu_ops, dev);
 	if (ret)
 		goto err_dma_set_mask;
@@ -821,6 +969,8 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 
 err_dma_set_mask:
 	iommu_device_sysfs_remove(&data->iommu);
+err_pm_disable:
+	pm_runtime_disable(dev);
 	return ret;
 }
 
