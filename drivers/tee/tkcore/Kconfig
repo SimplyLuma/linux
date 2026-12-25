@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2015-2018 TrustKernel Incorporated
+# All Rights Reserved.
+
+config TRUSTKERNEL_TEE_SUPPORT
+	tristate "TrustKernel TEE driver"
+	depends on ARM64 && OF && COMMON_CLK
+	depends on ARM_FFA_TRANSPORT
+	help
+	  Driver for the TrustKernel trusted execution environment, which
+	  phones with MediaTek SoCs use for the fingerprint reader and for
+	  Gatekeeper. It has its own user space interface, /dev/tkcore_client
+	  and /dev/tkcore_admin, and is not compatible with the generic TEE
+	  subsystem.
+
+	  It needs a "trustkernel,tkcore" node in the device tree. Partitions
+	  have no names before FF-A v1.1, so user space has to load the
+	  modules ffa-module and tkcore_drv by name.
+
+	  To compile this driver as modules, choose M here: the modules will
+	  be called tkcore and tkcore_drv.
