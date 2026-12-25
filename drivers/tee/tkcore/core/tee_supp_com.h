@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) 2015-2018 TrustKernel Incorporated
+ * All Rights Reserved.
+ */
+
+#ifndef TEE_SUPP_COMM_H
+#define TEE_SUPP_COMM_H
+
+#define TEE_RPC_ICMD_ALLOCATE	0x1001
+#define TEE_RPC_ICMD_FREE		0x1002
+
+#define TEE_RPC_NBR_BUFF		1
+#define TEE_RPC_DATA_SIZE		64
+#define TEE_RPC_BUFFER_NUMBER	5
+
+#define TEE_RPC_STATE_IDLE		0x00
+#define TEE_RPC_STATE_ACTIVE	0x01
+
+/* Be Consistent with teed (user space) */
+#define TEE_RPC_BUFFER		0x00000001
+#define TEE_RPC_VALUE		0x00000002
+#define TEE_RPC_BUFFER_NONSECURE	0x00040000
+
+#define TEE_RPC_ENABLE_NAMED_SHM	0x00080000
+#define TEE_RPC_SHM_NAME_GET(flags)	(((flags) >> 21) & 0x3FFU)
+#define TEE_RPC_SHM_NAME(id)	(((id) & 0x3FFU) << 21)
+
+#define TEE_RPC_LOAD_TA		0x10000001
+#define TEE_RPC_FREE_TA		0x10000009
+
+#define TEE_RPC_RPMB_CMD	0x1000000A
+
+#define TEE_RPC_CLKMGR_CMD  0x80000001U
+
+#define TEE_RPC_INSTALL_TA		0x10000013
+#define TEE_RPC_DELETE_TA		0x10000014
+#define TEE_RPC_INSTALL_TA_RESP	0x10000015
+
+#define TEE_RPC_INSTALL_SYS_TA	0x10000020
+/*
+ * Handled within the driver only
+ * Be CONSISTENT with tkcore-os (secure space)
+ */
+#define TEE_RPC_WAIT_QUEUE_SLEEP	0x20000001
+#define TEE_RPC_WAIT_QUEUE_WAKEUP	0x20000002
+#define TEE_RPC_WAIT			0x30000000
+
+#include <linux/completion.h>
+#include <linux/mutex.h>
+#include <linux/wait.h>
+
+/*
+ * struct tee_rpc_bf - Contains definition of the tee com buffer
+ * @state: Buffer state
+ * @data: Command data
+ */
+struct tee_rpc_bf {
+	uint32_t state;
+	uint8_t data[TEE_RPC_DATA_SIZE];
+};
+
+struct tee_rpc_alloc {
+	uint32_t size; /* size of block */
+	uint16_t named_shm;
+
+	void *data; /* pointer to data */
+	void *shm; /* pointer to an opaque data, being shm structure */
+};
+
+struct tee_rpc_free {
+	void *shm; /* pointer to an opaque data, being shm structure */
+};
+
+struct tee_rpc_cmd {
+	union {
+		void *buffer;
+		uint64_t padding_buf;
+	};
+	uint32_t size;
+	uint32_t type;
+	int fd;
+	int reserved;
+};
+
+struct tee_rpc_invoke {
+	uint32_t cmd;
+	uint32_t res;
+	uint32_t nbr_bf;
+	uint32_t reserved;
+	struct tee_rpc_cmd cmds[TEE_RPC_BUFFER_NUMBER];
+};
+
+enum teec_rpc_result {
+	TEEC_RPC_OK,
+	TEEC_RPC_FAIL
+};
+
+enum tee_rpc_state {
+	TEE_RPC_NONE,
+	TEE_RPC_POSTED,		/* waits for the helper to read it */
+	TEE_RPC_TAKEN,		/* the helper works on it */
+};
+
+struct tee_rpc {
+	struct mutex request_mutex; /* held for one request at a time */
+
+	struct mutex lock; /* protects the members below */
+	bool used; /* a helper has the admin device open */
+	enum tee_rpc_state state;
+	struct tee_rpc_invoke request;
+	struct tee_rpc_invoke reply;
+	struct dma_buf *ta; /* the TA that came with the reply */
+	enum teec_rpc_result res;
+
+	wait_queue_head_t posted;
+	struct completion done;
+};
+
+struct dma_buf;
+struct tee;
+
+int tee_supp_init(struct tee *tee);
+void tee_supp_deinit(struct tee *tee);
+
+int tee_supp_attach(struct tee *tee);
+void tee_supp_detach(struct tee *tee);
+
+enum teec_rpc_result tee_supp_cmd(struct tee *tee,
+		uint32_t id, void *data, size_t datalen);
+
+enum teec_rpc_result tee_supp_invoke(struct tee *tee,
+				     struct tee_rpc_invoke *inv,
+				     struct dma_buf **ta);
+
+ssize_t tee_supp_read(struct file *filp, char __user *buffer,
+		size_t length, loff_t *offset);
+
+ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
+		size_t length, loff_t *offset);
+
+#endif
