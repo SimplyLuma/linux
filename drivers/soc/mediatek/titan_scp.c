@@ -344,7 +344,8 @@ static int capture_logger(struct mailbox *box, u64 now)
 	    memcmp(msg + 2, logger.layout, sizeof(logger.layout))) {
 		WRITE_ONCE(logger_ack, false);
 		WRITE_ONCE(logger_mismatch, true);
-		pr_warn("titan_scp: logger layout mismatch; no slot or reply, waiting for calibration ACK only\n");
+		pr_warn("titan_scp: logger layout mismatch (%#x,%#x,%#x,%#x); no slot or reply, waiting for calibration ACK only\n",
+			msg[2], msg[3], msg[4], msg[5]);
 		return 0;
 	}
 	if (state == WAIT_ACK)
