@@ -209,6 +209,18 @@ SECTIONS
 	. = ALIGN(SEGMENT_ALIGN);
 	_etext = .;			/* End of text section */
 
+#ifdef CONFIG_LUMA_EMBEDDED_DTB_HANDOFF
+	/*
+	 * The Pixel bootloader overwrites RAM at uncompressed Image offsets
+	 * 0x17f0000..0x1840000 before the kernel runs. Keep that range as
+	 * unused padding by moving read-only data and everything after it
+	 * past the end of the range. Text must still end before the range.
+	 */
+	ASSERT(_etext <= _text + 0x17f0000,
+	       "kernel text overlaps the Pixel bootloader clobber zone")
+	. = _text + 0x1840000;
+#endif
+
 	/* everything from this point to __init_begin will be marked RO NX */
 	RO_DATA(PAGE_SIZE)
 

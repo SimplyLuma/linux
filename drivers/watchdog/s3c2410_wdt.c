@@ -147,11 +147,16 @@ static bool nowayout	= WATCHDOG_NOWAYOUT;
 static int tmr_margin;
 static int tmr_atboot	= S3C2410_WATCHDOG_ATBOOT;
 static int soft_noboot;
+static bool keep_on_suspend;
 
 module_param(tmr_margin,  int, 0);
 module_param(tmr_atboot,  int, 0);
 module_param(nowayout,   bool, 0);
 module_param(soft_noboot, int, 0);
+module_param(keep_on_suspend, bool, 0644);
+MODULE_PARM_DESC(keep_on_suspend,
+		"Leave a running watchdog armed across system sleep, so a hang in "
+		"suspend or resume resets the board (debug, default=0)");
 
 MODULE_PARM_DESC(tmr_margin, "Watchdog tmr_margin in seconds. (default="
 		__MODULE_STRING(S3C2410_WATCHDOG_DEFAULT_TIME) ")");
@@ -201,6 +206,7 @@ struct s3c2410_wdt {
 	spinlock_t		lock;
 	unsigned long		wtcon_save;
 	unsigned long		wtdat_save;
+	bool			kept_on;
 	struct watchdog_device	wdt_device;
 	struct notifier_block	freq_transition;
 	const struct s3c2410_wdt_variant *drv_data;
@@ -890,6 +896,13 @@ static int s3c2410wdt_suspend(struct device *dev)
 	int ret;
 	struct s3c2410_wdt *wdt = dev_get_drvdata(dev);
 
+	wdt->kept_on = keep_on_suspend && watchdog_active(&wdt->wdt_device);
+	if (wdt->kept_on) {
+		s3c2410wdt_keepalive(&wdt->wdt_device);
+		dev_info(dev, "left armed for system sleep\n");
+		return 0;
+	}
+
 	/* Save watchdog state, and turn it off. */
 	wdt->wtcon_save = readl(wdt->reg_base + S3C2410_WTCON);
 	wdt->wtdat_save = readl(wdt->reg_base + S3C2410_WTDAT);
@@ -908,6 +921,11 @@ static int s3c2410wdt_resume(struct device *dev)
 {
 	int ret;
 	struct s3c2410_wdt *wdt = dev_get_drvdata(dev);
+
+	if (wdt->kept_on) {
+		s3c2410wdt_keepalive(&wdt->wdt_device);
+		return 0;
+	}
 
 	/* Restore watchdog state. */
 	writel(wdt->wtdat_save, wdt->reg_base + S3C2410_WTDAT);

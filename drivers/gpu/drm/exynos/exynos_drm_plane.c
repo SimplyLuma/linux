@@ -4,11 +4,13 @@
  * Authors: Joonyoung Shim <jy0922.shim@samsung.com>
  */
 
+#include <linux/err.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_gem_atomic_helper.h>
 #include <drm/drm_print.h>
 #include <drm/exynos_drm.h>
 
@@ -122,23 +124,23 @@ static void exynos_plane_mode_set(struct exynos_drm_plane_state *exynos_state)
 			  exynos_state->crtc.w, exynos_state->crtc.h);
 }
 
+static void exynos_drm_plane_destroy_state(struct drm_plane *plane,
+					  struct drm_plane_state *old_state);
+
 static void exynos_drm_plane_reset(struct drm_plane *plane)
 {
 	struct exynos_drm_plane *exynos_plane = to_exynos_plane(plane);
 	struct exynos_drm_plane_state *exynos_state;
 
-	if (plane->state) {
-		exynos_state = to_exynos_plane_state(plane->state);
-		__drm_atomic_helper_plane_destroy_state(plane->state);
-		kfree(exynos_state);
-		plane->state = NULL;
-	}
+	if (plane->state)
+		exynos_drm_plane_destroy_state(plane, plane->state);
 
 	exynos_state = kzalloc_obj(*exynos_state);
-	if (exynos_state) {
-		__drm_atomic_helper_plane_reset(plane, &exynos_state->base);
-		plane->state->zpos = exynos_plane->config->zpos;
-	}
+	if (!exynos_state)
+		return;
+
+	__drm_atomic_helper_plane_reset(plane, &exynos_state->base);
+	exynos_state->base.zpos = exynos_plane->config->zpos;
 }
 
 static struct drm_plane_state *
@@ -169,7 +171,7 @@ static struct drm_plane_funcs exynos_plane_funcs = {
 	.update_plane	= drm_atomic_helper_update_plane,
 	.disable_plane	= drm_atomic_helper_disable_plane,
 	.destroy	= drm_plane_cleanup,
-	.reset		= exynos_drm_plane_reset,
+	.reset = exynos_drm_plane_reset,
 	.atomic_duplicate_state = exynos_drm_plane_duplicate_state,
 	.atomic_destroy_state = exynos_drm_plane_destroy_state,
 };
@@ -283,6 +285,7 @@ static void exynos_plane_atomic_disable(struct drm_plane *plane,
 }
 
 static const struct drm_plane_helper_funcs plane_helper_funcs = {
+	.prepare_fb = drm_gem_plane_helper_prepare_fb,
 	.atomic_check = exynos_plane_atomic_check,
 	.atomic_update = exynos_plane_atomic_update,
 	.atomic_disable = exynos_plane_atomic_disable,

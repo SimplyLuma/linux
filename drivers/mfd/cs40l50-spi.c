@@ -47,6 +47,7 @@ MODULE_DEVICE_TABLE(spi, cs40l50_id_spi);
 
 static const struct of_device_id cs40l50_of_match[] = {
 	{ .compatible = "cirrus,cs40l50" },
+	{ .compatible = "cirrus,cs40l26a", .data = (void *)CS40L26 },
 	{}
 };
 MODULE_DEVICE_TABLE(of, cs40l50_of_match);

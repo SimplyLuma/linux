@@ -275,8 +275,8 @@ config MFD_CS40L50_I2C
 	select MFD_CS40L50_CORE
 	depends on I2C
 	help
-	  Select this to support the Cirrus Logic CS40L50 Haptic
-	  Driver over I2C.
+	  Select this to support the Cirrus Logic CS40L50 and CS40L26
+	  Haptic Drivers over I2C.
 
 	  This driver can be built as a module. If built as a module it will be
 	  called "cs40l50-i2c".
@@ -287,8 +287,8 @@ config MFD_CS40L50_SPI
 	select MFD_CS40L50_CORE
 	depends on SPI
 	help
-	  Select this to support the Cirrus Logic CS40L50 Haptic
-	  Driver over SPI.
+	  Select this to support the Cirrus Logic CS40L50 and CS40L26
+	  Haptic Drivers over SPI.
 
 	  This driver can be built as a module. If built as a module it will be
 	  called "cs40l50-spi".
@@ -1047,6 +1047,26 @@ config MFD_MAX77759
 
 	  To compile this driver as a module, choose M here: the module will be
 	  called max77759.
+
+config MFD_MAX77779
+	tristate "Maxim Integrated MAX77779 PMIC"
+	depends on I2C
+	depends on OF
+	select IRQ_DOMAIN
+	select MFD_CORE
+	select REGMAP_I2C
+	select REGMAP_IRQ
+	help
+	  Say yes here to add support for Maxim Integrated MAX77779.
+	  This is a companion Power Management IC for USB Type-C applications
+	  with Battery Charger, Fuel Gauge, temperature sensors, USB Type-C
+	  Port Controller (TCPC), NVMEM, and additional GPIO interfaces.
+	  This driver provides common support for accessing the device;
+	  additional drivers must be enabled in order to use the functionality
+	  of the device.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called max77779.
 
 config MFD_MAX77843
 	bool "Maxim Semiconductor MAX77843 PMIC Support"

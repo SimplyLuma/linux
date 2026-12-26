@@ -19,6 +19,8 @@
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/s2mpg10.h>
 #include <linux/mfd/samsung/s2mpg11.h>
+#include <linux/mfd/samsung/s2mpg14.h>
+#include <linux/mfd/samsung/s2mpg15.h>
 #include <linux/mfd/samsung/s2mps11.h>
 #include <linux/mfd/samsung/s2mps13.h>
 #include <linux/mfd/samsung/s2mps14.h>
@@ -1779,6 +1781,205 @@ static const struct regulator_desc s2mps15_regulators[] = {
 	regulator_desc_s2mps15_buck(10, s2mps15_buck_voltage_ranges2),
 };
 
+/* voltage range for s2mpg14 BUCK 7 */
+S2MPG10_VOLTAGE_RANGE(s2mpg14_buck, 1, 200000, 450000, 1300000, STEP_6_25_MV);
+
+/* voltage range for s2mpg14 LDO 5, 25 (group 4: offset at sel 0 = 0.7 V) */
+S2MPG10_VOLTAGE_RANGE(s2mpg14_ldo, 5, 700000, 1600000, 1950000, STEP_25_MV);
+
+/* voltage range for s2mpg14 LDO 4 (group 5: offset at sel 0 = 1.8 V, TS_AVDD) */
+S2MPG10_VOLTAGE_RANGE(s2mpg14_ldo, 4, 1800000, 1800000, 3300000, STEP_25_MV);
+
+/* voltage range for s2mpg15 BUCK 2, 8, 11 */
+S2MPG10_VOLTAGE_RANGE(s2mpg15_buck, 1, 200000, 450000, 1300000, STEP_6_25_MV);
+
+/* voltage range for s2mpg15 BUCK A */
+S2MPG10_VOLTAGE_RANGE(s2mpg15_buck, 2, 600000, 600000, 3787500, STEP_12_5_MV);
+
+/* voltage range for s2mpg15 LDO 1 */
+S2MPG10_VOLTAGE_RANGE(s2mpg15_ldo, 1, 300000, 700000, 1300000, STEP_12_5_MV);
+
+/* voltage range for s2mpg15 LDO 2 (64 selectors, bits 5:0) */
+S2MPG10_VOLTAGE_RANGE(s2mpg15_ldo, 2, 300000, 700000, 1087500, STEP_12_5_MV);
+
+/* voltage range for s2mpg15 LDO 9 */
+S2MPG10_VOLTAGE_RANGE(s2mpg15_ldo, 9, 725000, 725000, 1512500, STEP_12_5_MV);
+
+/* voltage range for s2mpg15 LDO 10, 11 */
+S2MPG10_VOLTAGE_RANGE(s2mpg15_ldo, 10, 700000, 700000, 2275000, STEP_25_MV);
+
+#define regulator_desc_s2mpg14_buck(_num, _supply, _range) {		\
+	.name		= "buck"#_num"m",				\
+	.supply_name	= _supply,					\
+	.of_match	= of_match_ptr("buck"#_num"m"),			\
+	.regulators_node = of_match_ptr("regulators"),			\
+	.id		= S2MPG14_BUCK##_num,				\
+	.ops		= &s2mps15_reg_buck_ops,			\
+	.type		= REGULATOR_VOLTAGE,				\
+	.owner		= THIS_MODULE,					\
+	.linear_ranges	= _range,					\
+	.n_linear_ranges = ARRAY_SIZE(_range),				\
+	.n_voltages	= _range##_count,				\
+	.vsel_reg	= S2MPG14_PMIC_B##_num##M_OUT0,			\
+	.vsel_mask	= GENMASK(7, 0),				\
+	.enable_reg	= S2MPG14_PMIC_B##_num##M_CTRL,			\
+	.enable_mask	= GENMASK(7, 6),				\
+	.ramp_delay	= 12500,					\
+}
+
+/*
+ * S2MPG14 LDO enable fields are not uniform: most LDOs gate on the two-bit
+ * [7:6] mode field, but a few (e.g. the touchscreen rails LDO4/LDO25) use a
+ * single enable bit [7] with bit 6 reserved for another function, so the
+ * enable mask is passed per-descriptor rather than hard-coded.
+ */
+#define regulator_desc_s2mpg14_ldo(_num, _supply, _range, _emask) {	\
+	.name		= "ldo"#_num"m",				\
+	.supply_name	= _supply,					\
+	.of_match	= of_match_ptr("ldo"#_num"m"),			\
+	.regulators_node = of_match_ptr("regulators"),			\
+	.id		= S2MPG14_LDO##_num,				\
+	.ops		= &s2mps15_reg_ldo_ops,				\
+	.type		= REGULATOR_VOLTAGE,				\
+	.owner		= THIS_MODULE,					\
+	.linear_ranges	= _range,					\
+	.n_linear_ranges = ARRAY_SIZE(_range),				\
+	.n_voltages	= _range##_count,				\
+	.vsel_reg	= S2MPG14_PMIC_L##_num##M_CTRL,			\
+	.vsel_mask	= GENMASK(5, 0),				\
+	.enable_reg	= S2MPG14_PMIC_L##_num##M_CTRL,			\
+	.enable_mask	= _emask,					\
+}
+
+#define regulator_desc_s2mpg15_buck(_num, _supply, _range) {		\
+	.name		= "buck"#_num"s",				\
+	.supply_name	= _supply,					\
+	.of_match	= of_match_ptr("buck"#_num"s"),			\
+	.regulators_node = of_match_ptr("regulators"),			\
+	.id		= S2MPG15_BUCK##_num,				\
+	.ops		= &s2mps15_reg_buck_ops,			\
+	.type		= REGULATOR_VOLTAGE,				\
+	.owner		= THIS_MODULE,					\
+	.linear_ranges	= _range,					\
+	.n_linear_ranges = ARRAY_SIZE(_range),				\
+	.n_voltages	= _range##_count,				\
+	.vsel_reg	= S2MPG15_PMIC_B##_num##S_OUT1,			\
+	.vsel_mask	= GENMASK(7, 0),				\
+	.enable_reg	= S2MPG15_PMIC_B##_num##S_CTRL,			\
+	.enable_mask	= GENMASK(7, 6),				\
+	.ramp_delay	= 12500,					\
+}
+
+/*
+ * The s2mpg15 LDO enable fields are not uniform: most LDOs switch on a
+ * single bit 7 of their own CTRL register, but LDO1S and LDO2S gate on
+ * two-bit fields in the shared LDO_CTRL1 register.  LDO1S also has a
+ * seven-bit voltage selector, so both masks are per-descriptor.
+ */
+#define regulator_desc_s2mpg15_ldo(_num, _supply, _range, _vmask,	\
+				   _eregreg, _emask) {			\
+	.name		= "ldo"#_num"s",				\
+	.supply_name	= _supply,					\
+	.of_match	= of_match_ptr("ldo"#_num"s"),			\
+	.regulators_node = of_match_ptr("regulators"),			\
+	.id		= S2MPG15_LDO##_num,				\
+	.ops		= &s2mps15_reg_ldo_ops,				\
+	.type		= REGULATOR_VOLTAGE,				\
+	.owner		= THIS_MODULE,					\
+	.linear_ranges	= _range,					\
+	.n_linear_ranges = ARRAY_SIZE(_range),				\
+	.n_voltages	= _range##_count,				\
+	.vsel_reg	= S2MPG15_PMIC_L##_num##S_CTRL,			\
+	.vsel_mask	= _vmask,					\
+	.enable_reg	= _eregreg,					\
+	.enable_mask	= _emask,					\
+}
+
+static const struct regulator_desc s2mpg14_regulators[] = {
+	regulator_desc_s2mpg14_buck(7, "vinb7m", s2mpg14_buck_vranges1),
+	regulator_desc_s2mpg14_ldo(4, "vinl4m", s2mpg14_ldo_vranges4, BIT(7)),
+	regulator_desc_s2mpg14_ldo(5, "vinl5m", s2mpg14_ldo_vranges5, GENMASK(7, 6)),
+	regulator_desc_s2mpg14_ldo(25, "vinl25m", s2mpg14_ldo_vranges5, BIT(7)),
+};
+
+/*
+ * The two sensor rails the AoC powers: LDO7S (L7S_SENSORS, 1.8 V) and LDO5S
+ * (L5S_PROX, 3.3 V).  Enable-only on purpose.  The bootloader leaves both
+ * voltage selectors at the values the AoC expects and the downstream kernel
+ * only ever flips the enable bit, so wiring voltage ops here would buy nothing
+ * and a device-tree constraint that disagreed with the hardware encoding would
+ * fail registration rather than program the rail.  Give them voltage ranges
+ * only once a consumer genuinely has to change one, with a datasheet-verified
+ * encoding -- LDO5S in particular sits above every LDO range described here.
+ */
+static const struct regulator_ops s2mpg15_reg_enable_only_ops = {
+	.is_enabled		= regulator_is_enabled_regmap,
+	.enable			= regulator_enable_regmap,
+	.disable		= regulator_disable_regmap,
+};
+
+/* LxS_CTRL bit 7 is the plain on/off enable; bits 5:0 are the selector. */
+#define regulator_desc_s2mpg15_ldo_en(_num) {				\
+	.name		= "ldo"#_num"s",				\
+	.of_match	= of_match_ptr("ldo"#_num"s"),			\
+	.regulators_node = of_match_ptr("regulators"),			\
+	.id		= S2MPG15_LDO##_num,				\
+	.ops		= &s2mpg15_reg_enable_only_ops,			\
+	.type		= REGULATOR_VOLTAGE,				\
+	.owner		= THIS_MODULE,					\
+	.enable_reg	= S2MPG15_PMIC_L##_num##S_CTRL,			\
+	.enable_mask	= BIT(7),					\
+	.enable_time	= 130,						\
+}
+
+static const struct regulator_desc s2mpg15_regulators[] = {
+	regulator_desc_s2mpg15_buck(1, "vinb1s", s2mpg15_buck_vranges1),
+	regulator_desc_s2mpg15_buck(2, "vinb2s", s2mpg15_buck_vranges1),
+	regulator_desc_s2mpg15_buck(8, "vinb8s", s2mpg15_buck_vranges1),
+	regulator_desc_s2mpg15_buck(11, "vinb11s", s2mpg15_buck_vranges1),
+	regulator_desc_s2mpg15_buck(12, "vinb12s", s2mpg15_buck_vranges1),
+	/*
+	 * BUCKA is named, and addressed, apart from the numbered bucks, so it
+	 * does not fit the macro above.
+	 */
+	{
+		.name		= "bucka",
+		.of_match	= of_match_ptr("bucka"),
+		.regulators_node = of_match_ptr("regulators"),
+		.id		= S2MPG15_BUCKA,
+		.ops		= &s2mps15_reg_buck_ops,
+		.type		= REGULATOR_VOLTAGE,
+		.owner		= THIS_MODULE,
+		.linear_ranges	= s2mpg15_buck_vranges2,
+		.n_linear_ranges = ARRAY_SIZE(s2mpg15_buck_vranges2),
+		.n_voltages	= s2mpg15_buck_vranges2_count,
+		.vsel_reg	= S2MPG15_PMIC_BUCKA_OUT,
+		.vsel_mask	= GENMASK(7, 0),
+		.enable_reg	= S2MPG15_PMIC_BUCKA_CTRL,
+		.enable_mask	= GENMASK(7, 6),
+		.ramp_delay	= 12500,
+	},
+	regulator_desc_s2mpg15_ldo(1, "vinl1s", s2mpg15_ldo_vranges1,
+				   GENMASK(6, 0), S2MPG15_PMIC_LDO_CTRL1,
+				   GENMASK(1, 0)),
+	regulator_desc_s2mpg15_ldo(2, "vinl2s", s2mpg15_ldo_vranges2,
+				   GENMASK(5, 0), S2MPG15_PMIC_LDO_CTRL1,
+				   GENMASK(3, 2)),
+	/* GNSS core, RF and aux rails */
+	regulator_desc_s2mpg15_ldo(9, "vinl9s", s2mpg15_ldo_vranges9,
+				   GENMASK(5, 0), S2MPG15_PMIC_L9S_CTRL,
+				   BIT(7)),
+	regulator_desc_s2mpg15_ldo(10, "vinl10s", s2mpg15_ldo_vranges10,
+				   GENMASK(5, 0), S2MPG15_PMIC_L10S_CTRL,
+				   BIT(7)),
+	regulator_desc_s2mpg15_ldo(11, "vinl11s", s2mpg15_ldo_vranges10,
+				   GENMASK(5, 0), S2MPG15_PMIC_L11S_CTRL,
+				   BIT(7)),
+	/* AoC sensor rails; see s2mpg15_reg_enable_only_ops above */
+	regulator_desc_s2mpg15_ldo_en(5),
+	regulator_desc_s2mpg15_ldo_en(7),
+};
+
 static int s2mps14_pmic_enable_ext_control(struct s2mps11_info *s2mps11,
 					   struct regulator_dev *rdev)
 {
@@ -2187,6 +2388,16 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 		s2mpg1x_regulators = s2mpg11_regulators;
 		BUILD_BUG_ON(ARRAY_SIZE(s2mpg11_regulators) > S2MPS_REGULATOR_MAX);
 		break;
+	case S2MPG14:
+		rdev_num = ARRAY_SIZE(s2mpg14_regulators);
+		regulators = s2mpg14_regulators;
+		BUILD_BUG_ON(ARRAY_SIZE(s2mpg14_regulators) > S2MPS_REGULATOR_MAX);
+		break;
+	case S2MPG15:
+		rdev_num = ARRAY_SIZE(s2mpg15_regulators);
+		regulators = s2mpg15_regulators;
+		BUILD_BUG_ON(ARRAY_SIZE(s2mpg15_regulators) > S2MPS_REGULATOR_MAX);
+		break;
 	case S2MPS11X:
 		rdev_num = ARRAY_SIZE(s2mps11_regulators);
 		regulators = s2mps11_regulators;
@@ -2266,6 +2477,8 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 }
 
 static const struct platform_device_id s2mps11_pmic_id[] = {
+	{ .name = "s2mpg14-regulator", .driver_data = S2MPG14 },
+	{ .name = "s2mpg15-regulator", .driver_data = S2MPG15 },
 	{ .name = "s2mpg10-regulator", .driver_data = S2MPG10 },
 	{ .name = "s2mpg11-regulator", .driver_data = S2MPG11 },
 	{ .name = "s2mps11-regulator", .driver_data = S2MPS11X },

@@ -20,6 +20,57 @@
 /* SOC Interconnect types (aka chip types) */
 #define SOCI_SB		0
 #define SOCI_AI		1
+#define SOCI_NCI	6
+
+/* NCI ("BOOKER" non-coherent interconnect) EROM enumeration.
+ * The chipcommon EROM pointer (offset 0xfc) points at the EROM2 region; the
+ * OOBR and EROM1 regions (which hold each core's CoreInfo/InterfaceConfig) are
+ * derived from it by masking.
+ */
+#define NCI_NODEPTR_MASK		0xfffffff8
+#define NCI_OOBR_BASE_MASK		0x00001fff
+#define NCI_EROM1_BASE_MASK		0x00000fff
+
+/* interface descriptor word 1 */
+#define NCI_ID_COREINFOPTR_MASK		0x00001fff
+#define NCI_ID_CORETYPE_MASK		0x08000000	/* 0: OOBR, 1: EROM1 */
+#define NCI_ID_MI_MASK			0x04000000	/* master interface */
+#define NCI_ID_NADDR_MASK		0x03000000
+#define NCI_ID_NADDR_SHIFT		24
+#define NCI_ID_BPID_MASK		0x00f00000
+#define NCI_ID_BPID_SHIFT		20
+#define NCI_ID_WORDOFFSET_MASK		0xf0000000
+#define NCI_ID_WORDOFFSET_SHIFT		28
+#define NCI_ID_ENDMARKER		0xffffffff
+
+/* CoreInfo word */
+#define NCI_COREINFO_ID_MASK		0x00000fff
+#define NCI_COREINFO_REV_MASK		0x000ff000
+#define NCI_COREINFO_REV_SHIFT		12
+#define NCI_COREINFO_ISBP_MASK		0x08000000	/* core is a backplane */
+#define NCI_EROM_VENDOR_BRCM		0x800
+
+/* InterfaceConfig word */
+#define NCI_IC_IFACECNT_MASK		0x0000f000
+#define NCI_IC_IFACECNT_SHIFT		12
+
+/* slave-port address descriptor */
+#define NCI_SP_BASE_ADDR_MASK		0xffffff00
+#define NCI_SP_BOUND_ADDR_MASK		0x00000040
+#define NCI_SP_64BIT_ADDR_MASK		0x00000020
+
+/* backplane ids (non-4397/4384 chips) */
+#define NCI_BP_BOOKER			0
+#define NCI_BP_WL_PMNI			2
+#define NCI_BP_SAQM_PMNI		8
+
+/* idm wrapper reset (the NCI equivalent of the AI BCMA_RESET_CTL) */
+#define NCI_IDM_RESET_CONTROL		0x140
+#define NCI_IDM_RESET_ENTRY		0x1
+#define NCI_RESET_SPINWAIT		5000	/* us */
+
+/* offset of the DMP control register from a core's CoreInfo word */
+#define NCI_DMP_DMPCTRL_OFFSET		8
 
 /* PL-368 DMP definitions */
 #define DMP_DESC_TYPE_MSK	0x0000000F
@@ -162,6 +213,15 @@ struct sbconfig {
 #define	SRCI_SRBSZ_SHIFT	0
 #define SR_BSZ_BASE		14
 
+#define SYSMEM_SRCI_ROMNB_MASK		0x3e0
+#define SYSMEM_SRCI_ROMNB_SHIFT		5
+#define SYSMEM_SRCI_SRNB_MASK		0x1f
+#define SYSMEM_SRCI_SRNB_SHIFT		0
+#define SYSMEM_SRCI_NEW_ROMNB_MASK	0xff000000
+#define SYSMEM_SRCI_NEW_ROMNB_SHIFT	24
+#define SYSMEM_SRCI_NEW_SRNB_MASK	0xff0000
+#define SYSMEM_SRCI_NEW_SRNB_SHIFT	16
+
 struct sbsocramregs {
 	u32 coreinfo;
 	u32 bwalloc;
@@ -219,6 +279,7 @@ struct sbsocramregs {
 struct brcmf_core_priv {
 	struct brcmf_core pub;
 	u32 wrapbase;
+	u32 dmp_ctrl;		/* NCI: backplane addr of the DMP control reg */
 	struct list_head list;
 	struct brcmf_chip_priv *chip;
 };
@@ -436,25 +497,11 @@ static void brcmf_chip_ai_resetcore(struct brcmf_core_priv *core, u32 prereset,
 {
 	struct brcmf_chip_priv *ci;
 	int count;
-	struct brcmf_core *d11core2 = NULL;
-	struct brcmf_core_priv *d11priv2 = NULL;
 
 	ci = core->chip;
 
-	/* special handle two D11 cores reset */
-	if (core->pub.id == BCMA_CORE_80211) {
-		d11core2 = brcmf_chip_get_d11core(&ci->pub, 1);
-		if (d11core2) {
-			brcmf_dbg(INFO, "found two d11 cores, reset both\n");
-			d11priv2 = container_of(d11core2,
-						struct brcmf_core_priv, pub);
-		}
-	}
-
 	/* must disable first to work for arbitrary current core state */
 	brcmf_chip_ai_coredisable(core, prereset, reset);
-	if (d11priv2)
-		brcmf_chip_ai_coredisable(d11priv2, prereset, reset);
 
 	count = 0;
 	while (ci->ops->read32(ci->ctx, core->wrapbase + BCMA_RESET_CTL) &
@@ -466,30 +513,9 @@ static void brcmf_chip_ai_resetcore(struct brcmf_core_priv *core, u32 prereset,
 		usleep_range(40, 60);
 	}
 
-	if (d11priv2) {
-		count = 0;
-		while (ci->ops->read32(ci->ctx,
-				       d11priv2->wrapbase + BCMA_RESET_CTL) &
-				       BCMA_RESET_CTL_RESET) {
-			ci->ops->write32(ci->ctx,
-					 d11priv2->wrapbase + BCMA_RESET_CTL,
-					 0);
-			count++;
-			if (count > 50)
-				break;
-			usleep_range(40, 60);
-		}
-	}
-
 	ci->ops->write32(ci->ctx, core->wrapbase + BCMA_IOCTL,
 			 postreset | BCMA_IOCTL_CLK);
 	ci->ops->read32(ci->ctx, core->wrapbase + BCMA_IOCTL);
-
-	if (d11priv2) {
-		ci->ops->write32(ci->ctx, d11priv2->wrapbase + BCMA_IOCTL,
-				 postreset | BCMA_IOCTL_CLK);
-		ci->ops->read32(ci->ctx, d11priv2->wrapbase + BCMA_IOCTL);
-	}
 }
 
 char *brcmf_chip_name(u32 id, u32 rev, char *buf, uint len)
@@ -659,6 +685,7 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 	u32 memsize = 0;
 	u32 coreinfo;
 	u32 idx;
+	u32 nrb;
 	u32 nb;
 	u32 banksize;
 
@@ -666,10 +693,16 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 		brcmf_chip_resetcore(&sysmem->pub, 0, 0, 0);
 
 	coreinfo = brcmf_chip_core_read32(sysmem, SYSMEMREGOFFS(coreinfo));
-	nb = (coreinfo & SRCI_SRNB_MASK) >> SRCI_SRNB_SHIFT;
+	if (sysmem->pub.rev >= 12) {
+		nrb = (coreinfo & SYSMEM_SRCI_NEW_ROMNB_MASK) >> SYSMEM_SRCI_NEW_ROMNB_SHIFT;
+		nb = (coreinfo & SYSMEM_SRCI_NEW_SRNB_MASK) >> SYSMEM_SRCI_NEW_SRNB_SHIFT;
+	} else {
+		nrb = (coreinfo & SYSMEM_SRCI_ROMNB_MASK) >> SYSMEM_SRCI_ROMNB_SHIFT;
+		nb = (coreinfo & SYSMEM_SRCI_SRNB_MASK) >> SYSMEM_SRCI_SRNB_SHIFT;
+	}
 
 	for (idx = 0; idx < nb; idx++) {
-		brcmf_chip_socram_banksize(sysmem, idx, &banksize);
+		brcmf_chip_socram_banksize(sysmem, idx + nrb, &banksize);
 		memsize += banksize;
 	}
 
@@ -731,6 +764,7 @@ static u32 brcmf_chip_tcm_rambase(struct brcmf_chip_priv *ci)
 	case BRCM_CC_4366_CHIP_ID:
 	case BRCM_CC_43664_CHIP_ID:
 	case BRCM_CC_43666_CHIP_ID:
+	case BRCM_CC_4388_CHIP_ID:
 		return 0x200000;
 	case BRCM_CC_4355_CHIP_ID:
 	case BRCM_CC_4359_CHIP_ID:
@@ -746,6 +780,8 @@ static u32 brcmf_chip_tcm_rambase(struct brcmf_chip_priv *ci)
 		return 0x352000;
 	case BRCM_CC_4387_CHIP_ID:
 		return 0x740000;
+	case BRCM_CC_4390_CHIP_ID:
+		return 0x2a0000;
 	default:
 		brcmf_err("unknown chip: %s\n", ci->pub.name);
 		break;
@@ -780,6 +816,11 @@ int brcmf_chip_get_raminfo(struct brcmf_chip *pub)
 				brcmf_err("RAM base not provided with ARM CA7 core\n");
 				return -EINVAL;
 			}
+			/* The sysmem bank readout under-reports RAM on the
+			 * BCM4390; use the known device RAM size instead.
+			 */
+			if (ci->pub.chip == BRCM_CC_4390_CHIP_ID)
+				ci->pub.ramsize = 0x320000;
 		} else {
 			mem = brcmf_chip_get_core(&ci->pub,
 						  BCMA_CORE_INTERNAL_MEM);
@@ -967,6 +1008,202 @@ u32 brcmf_chip_enum_base(u16 devid)
 	return SI_ENUM_BASE_DEFAULT;
 }
 
+static bool brcmf_chip_nci_iscoreup(struct brcmf_core_priv *core)
+{
+	struct brcmf_chip_priv *ci = core->chip;
+	u32 regdata;
+
+	regdata = ci->ops->read32(ci->ctx,
+				  core->wrapbase + NCI_IDM_RESET_CONTROL);
+	return (regdata & NCI_IDM_RESET_ENTRY) == 0;
+}
+
+/* Read-modify-write the core's DMP control register, which carries the SICF
+ * clock-enable/force-gated-clock bits and the core-specific control flags
+ * (e.g. the ARM CPU-halt bit).
+ */
+static void brcmf_chip_nci_cflags(struct brcmf_core_priv *core, u32 mask,
+				  u32 val)
+{
+	struct brcmf_chip_priv *ci = core->chip;
+	u32 regdata;
+
+	if (!mask && !val)
+		return;
+	regdata = (ci->ops->read32(ci->ctx, core->dmp_ctrl) & ~mask) | val;
+	ci->ops->write32(ci->ctx, core->dmp_ctrl, regdata);
+	ci->ops->read32(ci->ctx, core->dmp_ctrl);
+}
+
+static void brcmf_chip_nci_idm_reset(struct brcmf_core_priv *core, bool assert)
+{
+	struct brcmf_chip_priv *ci = core->chip;
+	u32 regdata;
+
+	regdata = ci->ops->read32(ci->ctx,
+				  core->wrapbase + NCI_IDM_RESET_CONTROL);
+	if (assert)
+		regdata |= NCI_IDM_RESET_ENTRY;
+	else
+		regdata &= ~NCI_IDM_RESET_ENTRY;
+	ci->ops->write32(ci->ctx, core->wrapbase + NCI_IDM_RESET_CONTROL,
+			 regdata);
+	SPINWAIT(((ci->ops->read32(ci->ctx,
+				   core->wrapbase + NCI_IDM_RESET_CONTROL) &
+		   NCI_IDM_RESET_ENTRY) == NCI_IDM_RESET_ENTRY) != assert,
+		 NCI_RESET_SPINWAIT);
+}
+
+static void brcmf_chip_nci_coredisable(struct brcmf_core_priv *core,
+				       u32 prereset, u32 reset)
+{
+	u32 clkmask = SICF_FGC | SICF_CLOCK_EN;
+
+	/* gate the clock, apply the core control + reset flags, then assert
+	 * the idm reset
+	 */
+	brcmf_chip_nci_cflags(core, clkmask, 0);
+	udelay(1);
+	brcmf_chip_nci_cflags(core, ~clkmask, prereset | reset);
+	brcmf_chip_nci_idm_reset(core, true);
+
+	/* pulse the forced clock while held in reset */
+	brcmf_chip_nci_cflags(core, SICF_CLOCK_EN, SICF_CLOCK_EN);
+	brcmf_chip_nci_cflags(core, SICF_FGC, SICF_FGC);
+	udelay(1);
+	brcmf_chip_nci_cflags(core, clkmask, 0);
+}
+
+static void brcmf_chip_nci_resetcore(struct brcmf_core_priv *core, u32 prereset,
+				     u32 reset, u32 postreset)
+{
+	/* disable first to start from a known state */
+	brcmf_chip_nci_coredisable(core, prereset, reset);
+
+	/* take the core out of reset and apply the post-reset control flags
+	 * (clearing e.g. the CPU-halt bit so the core runs)
+	 */
+	brcmf_chip_nci_idm_reset(core, false);
+	brcmf_chip_nci_cflags(core, ~(SICF_FGC | SICF_CLOCK_EN), postreset);
+
+	brcmf_chip_nci_cflags(core, SICF_CLOCK_EN, SICF_CLOCK_EN);
+	brcmf_chip_nci_cflags(core, SICF_FGC, SICF_FGC);
+	udelay(1);
+	brcmf_chip_nci_cflags(core, SICF_FGC, 0);
+}
+
+/* Enumerate the cores on an NCI ("BOOKER") backplane. Unlike the AI EROM, the
+ * NCI EROM2 stream holds only interface and address descriptors; each core's
+ * id/rev and interface count live in a separate CoreInfo word in the OOBR or
+ * EROM1 region, referenced by the first interface descriptor.
+ */
+static int brcmf_chip_nci_scan(struct brcmf_chip_priv *ci)
+{
+	u32 erom2base, oobr_base, erom1base, erom2ptr, regdata;
+
+	regdata = ci->ops->read32(ci->ctx,
+				  CORE_CC_REG(ci->pub.enum_base, eromptr));
+	erom2base = regdata & NCI_NODEPTR_MASK;
+	oobr_base = erom2base & ~NCI_OOBR_BASE_MASK;
+	erom1base = erom2base & ~NCI_EROM1_BASE_MASK;
+	erom2ptr = erom2base;
+
+	while (ci->ops->read32(ci->ctx, erom2ptr) != NCI_ID_ENDMARKER) {
+		u32 id1, coreptr, coreinfo, ifacecfg, base = 0, wrap = 0;
+		u32 wordoffset = 0;
+		bool wrap_set = false, base_set = false;
+		struct brcmf_core *core;
+		u16 coreid;
+		u8 ifacecnt, i;
+
+		/* CoreInfo/InterfaceConfig are pointed at by the first
+		 * interface descriptor's word 1, in OOBR or EROM1.
+		 */
+		id1 = ci->ops->read32(ci->ctx, erom2ptr + 4);
+		coreptr = (id1 & NCI_ID_CORETYPE_MASK ? erom1base : oobr_base) +
+			  (id1 & NCI_ID_COREINFOPTR_MASK);
+		coreinfo = ci->ops->read32(ci->ctx, coreptr);
+		ifacecfg = ci->ops->read32(ci->ctx, coreptr + 4);
+
+		coreid = coreinfo & NCI_COREINFO_ID_MASK;
+		if (coreid < 0xff)
+			coreid |= NCI_EROM_VENDOR_BRCM;
+		ifacecnt = (ifacecfg & NCI_IC_IFACECNT_MASK) >>
+			   NCI_IC_IFACECNT_SHIFT;
+
+		for (i = 0; i < ifacecnt; i++) {
+			u32 d0, d1, node_ptr;
+			bool master, is_pmni;
+			u8 bpid, naddr, a;
+
+			d0 = ci->ops->read32(ci->ctx, erom2ptr);
+			erom2ptr += 4;
+			d1 = ci->ops->read32(ci->ctx, erom2ptr);
+			erom2ptr += 4;
+
+			master = !!(d1 & NCI_ID_MI_MASK);
+			naddr = (d1 & NCI_ID_NADDR_MASK) >> NCI_ID_NADDR_SHIFT;
+			wordoffset = (d1 & NCI_ID_WORDOFFSET_MASK) >>
+				     NCI_ID_WORDOFFSET_SHIFT;
+			bpid = (d1 & NCI_ID_BPID_MASK) >> NCI_ID_BPID_SHIFT;
+			node_ptr = d0 & NCI_NODEPTR_MASK;
+			is_pmni = !master && bpid >= NCI_BP_WL_PMNI &&
+				  bpid <= NCI_BP_SAQM_PMNI;
+
+			/* the wrapper base is the BOOKER (AXI) node pointer */
+			if (bpid == NCI_BP_BOOKER && !wrap_set) {
+				wrap = node_ptr;
+				wrap_set = true;
+			}
+
+			/* a slave's NumAddressRegion is one short of the real
+			 * count (see the vendor nci_save_iface1_reg fixups)
+			 */
+			if (!master) {
+				if (wordoffset > 1)
+					naddr++;
+				else if (wordoffset == 0 &&
+					 ci->ops->read32(ci->ctx, erom2ptr) !=
+					 NCI_ID_ENDMARKER)
+					naddr++;
+			}
+
+			for (a = 0; a < naddr; a++) {
+				u32 adesc = ci->ops->read32(ci->ctx, erom2ptr);
+
+				erom2ptr += 4;
+				/* register base = region 0 of the core's APB
+				 * (PMNI) slave port, or of a backplane core
+				 */
+				if (a == 0 && !base_set && !master &&
+				    (is_pmni ||
+				     (coreinfo & NCI_COREINFO_ISBP_MASK))) {
+					base = adesc & NCI_SP_BASE_ADDR_MASK;
+					base_set = true;
+				}
+				if (adesc & NCI_SP_64BIT_ADDR_MASK)
+					erom2ptr += 12;
+				else if (adesc & NCI_SP_BOUND_ADDR_MASK)
+					erom2ptr += 4;
+			}
+		}
+
+		core = brcmf_chip_add_core(ci, coreid, base, wrap);
+		if (IS_ERR(core))
+			return PTR_ERR(core);
+		core->rev = (coreinfo & NCI_COREINFO_REV_MASK) >>
+			    NCI_COREINFO_REV_SHIFT;
+		/* DMP control register (carries the SICF clock/halt flags) */
+		container_of(core, struct brcmf_core_priv, pub)->dmp_ctrl =
+			coreptr + NCI_DMP_DMPCTRL_OFFSET;
+
+		if (wordoffset == 0)
+			break;
+	}
+
+	return 0;
+}
+
 static int brcmf_chip_recognition(struct brcmf_chip_priv *ci)
 {
 	struct brcmf_core *core;
@@ -994,7 +1231,8 @@ static int brcmf_chip_recognition(struct brcmf_chip_priv *ci)
 	brcmf_chip_name(ci->pub.chip, ci->pub.chiprev,
 			ci->pub.name, sizeof(ci->pub.name));
 	brcmf_dbg(INFO, "found %s chip: %s\n",
-		  socitype == SOCI_SB ? "SB" : "AXI", ci->pub.name);
+		  socitype == SOCI_SB ? "SB" :
+		  socitype == SOCI_NCI ? "NCI" : "AXI", ci->pub.name);
 
 	if (socitype == SOCI_SB) {
 		if (ci->pub.chip != BRCM_CC_4329_CHIP_ID) {
@@ -1041,6 +1279,14 @@ static int brcmf_chip_recognition(struct brcmf_chip_priv *ci)
 		ci->resetcore = brcmf_chip_ai_resetcore;
 
 		brcmf_chip_dmp_erom_scan(ci);
+	} else if (socitype == SOCI_NCI) {
+		ci->iscoreup = brcmf_chip_nci_iscoreup;
+		ci->coredisable = brcmf_chip_nci_coredisable;
+		ci->resetcore = brcmf_chip_nci_resetcore;
+
+		ret = brcmf_chip_nci_scan(ci);
+		if (ret)
+			return ret;
 	} else {
 		brcmf_err("chip backplane type %u is not supported\n",
 			  socitype);
@@ -1353,14 +1599,15 @@ static inline void
 brcmf_chip_ca7_set_passive(struct brcmf_chip_priv *chip)
 {
 	struct brcmf_core *core;
+	int i;
 
 	brcmf_chip_disable_arm(chip, BCMA_CORE_ARM_CA7);
 
-	core = brcmf_chip_get_core(&chip->pub, BCMA_CORE_80211);
-	brcmf_chip_resetcore(core, D11_BCMA_IOCTL_PHYRESET |
-				   D11_BCMA_IOCTL_PHYCLOCKEN,
-			     D11_BCMA_IOCTL_PHYCLOCKEN,
-			     D11_BCMA_IOCTL_PHYCLOCKEN);
+	/* Disable the cores only and let the firmware enable them. */
+	for (i = 0; (core = brcmf_chip_get_d11core(&chip->pub, i)); i++)
+		brcmf_chip_coredisable(core, D11_BCMA_IOCTL_PHYRESET |
+				       D11_BCMA_IOCTL_PHYCLOCKEN,
+				       D11_BCMA_IOCTL_PHYCLOCKEN);
 }
 
 static bool brcmf_chip_ca7_set_active(struct brcmf_chip_priv *chip, u32 rstvec)

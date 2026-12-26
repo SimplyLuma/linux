@@ -2851,6 +2851,26 @@ err_mutex:
 EXPORT_SYMBOL_NS_GPL(cs_dsp_power_up, "FW_CS_DSP");
 
 /**
+ * cs_dsp_load_extra_coeff() - load a further coefficient file
+ * @dsp: pointer to DSP structure, powered up but not running
+ * @firmware: the coefficient file
+ * @filename: file name of the coefficient file, for messages
+ *
+ * Return: zero for success, a negative number on error.
+ */
+int cs_dsp_load_extra_coeff(struct cs_dsp *dsp, const struct firmware *firmware,
+			    const char *filename)
+{
+	guard(mutex)(&dsp->pwr_lock);
+
+	if (!dsp->booted || dsp->running)
+		return -EBUSY;
+
+	return cs_dsp_load_coeff(dsp, firmware, filename);
+}
+EXPORT_SYMBOL_NS_GPL(cs_dsp_load_extra_coeff, "FW_CS_DSP");
+
+/**
  * cs_dsp_power_down() - Powers-down the DSP
  * @dsp: pointer to DSP structure
  *
@@ -3780,7 +3800,7 @@ int cs_dsp_wseq_write(struct cs_dsp *dsp, struct cs_dsp_wseq *wseq,
 
 		ret = cs_dsp_coeff_write_ctrl(wseq->ctl, op_end->offset / sizeof(u32),
 					      &op_end->data, sizeof(u32));
-		if (ret)
+		if (ret < 0)
 			goto op_new_free;
 
 		list_add_tail(&op_new->list, &op_end->list);
@@ -3788,7 +3808,7 @@ int cs_dsp_wseq_write(struct cs_dsp *dsp, struct cs_dsp_wseq *wseq,
 
 	ret = cs_dsp_coeff_write_ctrl(wseq->ctl, op_new->offset / sizeof(u32),
 				      words, new_op_size);
-	if (ret)
+	if (ret < 0)
 		goto op_new_free;
 
 	return 0;
