@@ -217,24 +217,28 @@ static int announce_servers(struct sockaddr_qrtr *sq)
 	struct qrtr_server *srv;
 	struct qrtr_node *node;
 	unsigned long index;
-	int ret;
+	int ret = 0;
+	int err;
 
 	node = node_get(qrtr_ns.local_node);
 	if (!node)
 		return 0;
 
-	/* Announce the list of servers registered in this node */
+	/* Announce the list of servers registered in this node.
+	 * A failure to reach one server must not prevent the remaining
+	 * servers from being announced, and the error must name the
+	 * unreachable target so it can be diagnosed.
+	 */
 	xa_for_each(&node->servers, index, srv) {
-		ret = service_announce_new(sq, srv);
-		if (ret < 0) {
-			if (ret == -ENODEV)
-				continue;
-
-			pr_err("failed to announce new service\n");
-			return ret;
+		err = service_announce_new(sq, srv);
+		if (err < 0 && err != -ENODEV) {
+			pr_err("failed to announce new service to %u:%u: %d\n",
+			       srv->node, srv->port, err);
+			if (!ret)
+				ret = err;
 		}
 	}
-	return 0;
+	return ret;
 }
 
 static struct qrtr_server *server_add(unsigned int service,
@@ -372,6 +376,7 @@ static int ctrl_cmd_bye(struct sockaddr_qrtr *from)
 	unsigned long index;
 	struct kvec iv;
 	int ret = 0;
+	int err;
 
 	iv.iov_base = &pkt;
 	iv.iov_len = sizeof(pkt);
@@ -395,6 +400,10 @@ static int ctrl_cmd_bye(struct sockaddr_qrtr *from)
 	pkt.cmd = cpu_to_le32(QRTR_TYPE_BYE);
 	pkt.client.node = cpu_to_le32(from->sq_node);
 
+	/* Notify every local server.  A failure to reach one server must not
+	 * prevent the remaining servers from being notified, and the error
+	 * must name the unreachable target so it can be diagnosed.
+	 */
 	xa_for_each(&local_node->servers, index, srv) {
 		sq.sq_family = AF_QIPCRTR;
 		sq.sq_node = srv->node;
@@ -403,15 +412,14 @@ static int ctrl_cmd_bye(struct sockaddr_qrtr *from)
 		msg.msg_name = (struct sockaddr *)&sq;
 		msg.msg_namelen = sizeof(sq);
 
-		ret = kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
-		if (ret < 0 && ret != -ENODEV) {
-			pr_err("failed to send bye cmd\n");
-			goto delete_node;
+		err = kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
+		if (err < 0 && err != -ENODEV) {
+			pr_err("failed to send bye cmd to %u:%u: %d\n",
+			       srv->node, srv->port, err);
+			if (!ret)
+				ret = err;
 		}
 	}
-
-	/* Ignore -ENODEV */
-	ret = 0;
 
 delete_node:
 	xa_erase(&nodes, from->sq_node);
@@ -435,7 +443,8 @@ static int ctrl_cmd_del_client(struct sockaddr_qrtr *from,
 	struct list_head *li;
 	unsigned long index;
 	struct kvec iv;
-	int ret;
+	int ret = 0;
+	int err;
 
 	iv.iov_base = &pkt;
 	iv.iov_len = sizeof(pkt);
@@ -479,6 +488,10 @@ static int ctrl_cmd_del_client(struct sockaddr_qrtr *from,
 	pkt.client.node = cpu_to_le32(node_id);
 	pkt.client.port = cpu_to_le32(port);
 
+	/* Notify every local server.  A failure to reach one server must not
+	 * prevent the remaining servers from being notified, and the error
+	 * must name the unreachable target so it can be diagnosed.
+	 */
 	xa_for_each(&local_node->servers, index, srv) {
 		sq.sq_family = AF_QIPCRTR;
 		sq.sq_node = srv->node;
@@ -487,13 +500,15 @@ static int ctrl_cmd_del_client(struct sockaddr_qrtr *from,
 		msg.msg_name = (struct sockaddr *)&sq;
 		msg.msg_namelen = sizeof(sq);
 
-		ret = kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
-		if (ret < 0 && ret != -ENODEV) {
-			pr_err("failed to send del client cmd\n");
-			return ret;
+		err = kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
+		if (err < 0 && err != -ENODEV) {
+			pr_err("failed to send del client cmd to %u:%u: %d\n",
+			       srv->node, srv->port, err);
+			if (!ret)
+				ret = err;
 		}
 	}
-	return 0;
+	return ret;
 }
 
 static int ctrl_cmd_new_server(struct sockaddr_qrtr *from,
