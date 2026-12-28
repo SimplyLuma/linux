@@ -41,6 +41,10 @@ struct msm_dp_panel {
 	bool vsc_sdp_supported;
 	u32 hw_revision;
 
+	/* limits of a DP to HDMI/DVI/VGA converter, 0 if there are none */
+	u32 dfp_max_bpc;
+	u32 dfp_max_tmds_clock; /* kHz */
+
 	u32 max_bw_code;
 };
 
