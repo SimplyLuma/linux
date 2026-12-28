@@ -40,6 +40,10 @@ struct msm_dp_panel {
 	bool vsc_sdp_supported;
 	u32 hw_revision;
 
+	/* limits of a DP to HDMI/DVI/VGA converter, 0 if there are none */
+	u32 dfp_max_bpc;
+	u32 dfp_max_tmds_clock; /* kHz */
+
 	u32 max_bw_code;
 };
 
@@ -52,6 +56,9 @@ int msm_dp_panel_read_link_caps(struct msm_dp_panel *msm_dp_panel,
 				struct drm_connector *connector);
 u32 msm_dp_panel_get_mode_bpp(struct msm_dp_panel *msm_dp_panel, u32 mode_max_bpp,
 			u32 mode_pclk_khz);
+void msm_dp_panel_update_dfp(struct msm_dp_panel *msm_dp_panel,
+			     const struct drm_display_info *info,
+			     const struct drm_edid *drm_edid);
 void msm_dp_panel_handle_sink_request(struct msm_dp_panel *msm_dp_panel,
 				      const struct drm_edid *drm_edid);
 void msm_dp_panel_tpg_config(struct msm_dp_panel *msm_dp_panel, bool enable);

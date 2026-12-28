@@ -211,6 +211,26 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel)
 	return rc;
 }
 
+/*
+ * A DP to HDMI or DVI converter has to carry the stream over TMDS, whose clock
+ * is the pixel clock at 8 bpc and rises with the bpc. Drop deep color if that
+ * exceeds what the converter or the sink behind it can do.
+ */
+static u32 msm_dp_panel_limit_dfp_bpp(const struct msm_dp_panel *msm_dp_panel,
+				      u32 bpp, u32 mode_pclk_khz)
+{
+	const u32 max_tmds_clock = msm_dp_panel->dfp_max_tmds_clock;
+
+	if (msm_dp_panel->dfp_max_bpc)
+		bpp = min(bpp, msm_dp_panel->dfp_max_bpc * 3);
+
+	while (max_tmds_clock && bpp > 24 &&
+	       mult_frac(mode_pclk_khz, bpp, 24) > max_tmds_clock)
+		bpp -= 6;
+
+	return bpp;
+}
+
 static u32 msm_dp_panel_get_supported_bpp(struct msm_dp_panel *msm_dp_panel,
 		u32 mode_edid_bpp, u32 mode_pclk_khz)
 {
@@ -219,6 +239,7 @@ static u32 msm_dp_panel_get_supported_bpp(struct msm_dp_panel *msm_dp_panel,
 	u32 bpp, data_rate_khz;
 
 	bpp = min(mode_edid_bpp, max_supported_bpp);
+	bpp = msm_dp_panel_limit_dfp_bpp(msm_dp_panel, bpp, mode_pclk_khz);
 
 	link_info = &msm_dp_panel->link_info;
 	data_rate_khz = link_info->num_lanes * link_info->rate * 8;
@@ -295,6 +316,34 @@ u32 msm_dp_panel_get_mode_bpp(struct msm_dp_panel *msm_dp_panel,
 				mode_pclk_khz);
 
 	return bpp;
+}
+
+/**
+ * msm_dp_panel_update_dfp() - read the limits of a protocol converter
+ * @msm_dp_panel: DP panel, with the DPCD and the downstream port caps read
+ * @info: display info of the sink, already updated from @drm_edid
+ * @drm_edid: EDID of the sink, may be NULL
+ */
+void msm_dp_panel_update_dfp(struct msm_dp_panel *msm_dp_panel,
+			     const struct drm_display_info *info,
+			     const struct drm_edid *drm_edid)
+{
+	const u8 *dpcd = msm_dp_panel->dpcd;
+	const u8 *port_cap = msm_dp_panel->downstream_ports;
+	u32 max_tmds_clock;
+
+	max_tmds_clock = drm_dp_downstream_max_tmds_clock(dpcd, port_cap, drm_edid);
+
+	/* The sink's TMDS limit only matters if it is driven over TMDS */
+	if (max_tmds_clock && info->max_tmds_clock)
+		max_tmds_clock = min_t(u32, max_tmds_clock, info->max_tmds_clock);
+
+	/* An HDMI 2.1 converter can use FRL instead if the sink does so too */
+	if (drm_dp_get_pcon_max_frl_bw(dpcd, port_cap) && info->hdmi.max_lanes)
+		max_tmds_clock = 0;
+
+	msm_dp_panel->dfp_max_bpc = drm_dp_downstream_max_bpc(dpcd, port_cap, drm_edid);
+	msm_dp_panel->dfp_max_tmds_clock = max_tmds_clock;
 }
 
 static u8 msm_dp_panel_get_edid_checksum(const struct edid *edid)
@@ -653,6 +702,7 @@ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
 {
 	struct drm_display_mode *drm_mode;
 	struct msm_dp_panel_private *panel;
+	u32 pclk_khz;
 
 	panel = container_of(msm_dp_panel, struct msm_dp_panel_private, msm_dp_panel);
 
@@ -689,8 +739,14 @@ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
 				drm_mode->clock);
 	drm_dbg_dp(panel->drm_dev, "bpp = %d\n", msm_dp_panel->msm_dp_mode.bpp);
 
-	msm_dp_panel->msm_dp_mode.bpp = msm_dp_panel_get_mode_bpp(msm_dp_panel, msm_dp_panel->msm_dp_mode.bpp,
-						      msm_dp_panel->msm_dp_mode.drm_mode.clock);
+	/* YUV 420 needs half the clock, on the DP link and on TMDS */
+	pclk_khz = drm_mode->clock;
+	if (msm_dp_panel->msm_dp_mode.out_fmt_is_yuv_420)
+		pclk_khz /= 2;
+
+	msm_dp_panel->msm_dp_mode.bpp = msm_dp_panel_get_mode_bpp(msm_dp_panel,
+								  msm_dp_panel->msm_dp_mode.bpp,
+								  pclk_khz);
 
 	drm_dbg_dp(panel->drm_dev, "updated bpp = %d\n",
 				msm_dp_panel->msm_dp_mode.bpp);

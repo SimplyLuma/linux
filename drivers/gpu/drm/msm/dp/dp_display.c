@@ -282,6 +282,7 @@ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
 
 	drm_edid = drm_edid_read_ddc(connector, &dp->aux->ddc);
 	drm_edid_connector_update(connector, drm_edid);
+	msm_dp_panel_update_dfp(dp->panel, info, drm_edid);
 
 	if (!drm_edid) {
 		DRM_ERROR("panel edid read failed\n");
