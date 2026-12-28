@@ -176,3 +176,11 @@ CONFIG_BACKLIGHT_QCOM_WLED=y
 # Oplus sensor devinfo for the ADSP sensor firmware (SMEM item 130),
 # loaded before the ADSP remoteproc via a modprobe softdep
 CONFIG_QCOM_OPLUS_SENSOR_DEVINFO=m
+
+# Persistent crash / boot log capture via ramoops (ramoops@b7e00000 in
+# sm7125-realme-reatoll.dts): panic and console records survive watchdog
+# resets and powered hangs.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+CONFIG_PSTORE_RAM=y
