@@ -2352,7 +2352,7 @@ static int q6afe_send_blob_mem_v3(struct q6afe *afe, struct q6afe_port *port,
 	memcpy(afe_cal_va, data, size);
 	q6afe_cal_sync(size);
 	msleep(2000);
-	dev_info(afe->dev, "cal memtest v3 sending size %u pa 0x%llx handle 0x%llx\n",
+	dev_info(afe->dev, "cal memtest v3 sending size %u pa 0x%llx handle 0x%x\n",
 			size, (unsigned long long)afe_cal_pa, afe_cal_map_handle);
 	pkt_size = APR_HDR_SIZE + 20;
 	p = kzalloc(pkt_size, GFP_KERNEL);
