@@ -274,6 +274,22 @@
 			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
 		};
 
+		/*
+		 * pstore ramoops window, restored verbatim from the proven v24
+		 * DTB (k1-hang-root-cause.md section 7 Phase 0): keeps panic/
+		 * console/ftrace/pmsg records across watchdog resets and hangs
+		 * while the device stays powered. Must stay in sync with
+		 * CONFIG_PSTORE_RAM=y in the kernel config.
+		 */
+		pstore_mem: ramoops@b7e00000 {
+			compatible = "ramoops";
+			reg = <0x0 0xb7e00000 0x0 0x400000>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x40000>;
+			pmsg-size = <0x200000>;
+		};
+
 	};
 
 
@@ -622,7 +638,7 @@
 			csiphy3_tele_ep: endpoint@1 {
 				reg = <1>;
 				data-lanes = <0 1 2 3>;
-				remote-endpoint = <&cam_s5k3m5sx_ep>;
+				remote-endpoint = <&cam_s5k3m5_ep>;
 			};
 		};
 	};
@@ -671,7 +687,8 @@
 			cam_s5kgw1_ep: endpoint {
 				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
 				data-lanes = <1 2 3>;
-				link-frequencies = /bits/ 64 <498251250 460845000>;
+				/* Proven v24 single link frequency (k1-hang-root-cause.md section 4 item 6) */
+				link-frequencies = /bits/ 64 <498251250>;
 				remote-endpoint = <&csiphy0_ep>;
 			};
 		};
@@ -700,7 +717,10 @@
 		pinctrl-0 = <&cam_gc8054_default>;
 
 		orientation = <0>;
-		rotation = <270>;
+		/* Nura reference value (cam-nura-orientation-audit.md section 9.2):
+		 * reverts the empirical +180 patch; pairs with the userspace
+		 * CCW->CW sign fix in image_rotation_from_mount(). */
+		rotation = <90>;
 
 		port {
 			cam_gc8054_ep: endpoint {
@@ -744,7 +764,10 @@
 		pinctrl-0 = <&cam_imx471_default>;
 
 		orientation = <0>;
-		rotation = <90>;
+		/* Nura reference value (cam-nura-orientation-audit.md section 9.2):
+		 * reverts the empirical +180 patch; pairs with the userspace
+		 * CCW->CW sign fix in image_rotation_from_mount(). */
+		rotation = <270>;
 
 		port {
 			cam_imx471_ep: endpoint {
@@ -757,15 +780,22 @@
 
 	/* Rear telephoto camera */
 	camera@2d {
-		compatible = "samsung,s5k3m5sx";
+		compatible = "samsung,s5k3m5";
 		reg = <0x2d>;
 		status = "okay";
 
 		lens-focus = <&actuator_rear_aux1>;
 
-		vio-supply = <&vreg_l5p_1p8>;
-		vana-supply = <&vreg_l4p_2p8>;
-		vdig-supply = <&vreg_l2p_1p2>;
+		/*
+		 * Proven v24 binding (k1-hang-root-cause.md section 4 item 5),
+		 * verified byte-exact against the unpacked v24 DTB: the s5k3m5
+		 * driver requests afvdd/vdda/vddd/vddio (s5k3m5_supply_names)
+		 * and its only link frequency is 602.5 MHz (0x23e96ba0).
+		 */
+		vddio-supply = <&vreg_l5p_1p8>;
+		vdda-supply = <&vreg_l4p_2p8>;
+		vddd-supply = <&vreg_l2p_1p2>;
+		afvdd-supply = <&vreg_l6p_2p8>;
 
 		clocks = <&camcc CAM_CC_MCLK4_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
@@ -773,15 +803,15 @@
 
 		reset-gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&cam_s5k3m5sx_default>;
+		pinctrl-0 = <&cam_s5k3m5_default>;
 
 		orientation = <1>;
 		rotation = <90>;
 
 		port {
-			cam_s5k3m5sx_ep: endpoint {
+			cam_s5k3m5_ep: endpoint {
 				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <396000000 720000000>;
+				link-frequencies = /bits/ 64 <602500000>;
 				remote-endpoint = <&csiphy3_tele_ep>;
 			};
 		};
@@ -822,13 +852,15 @@
 		port {
 			cam_hi846_ep: endpoint {
 				data-lanes = <1 2>;
-				link-frequencies = /bits/ 64 <80000000 200000000>;
+				/* Proven v24 three link frequencies incl. 300 MHz
+				 * (0x11e1a300) - k1-hang-root-cause.md section 4 item 7 */
+				link-frequencies = /bits/ 64 <80000000 200000000 300000000>;
 				remote-endpoint = <&csiphy1_ep>;
 			};
 		};
 	};
 
-	/* Rear macro camera; shares MCLK3 with the HI846 and CSIPHY3 with the SX. */
+	/* Rear macro camera; shares MCLK3 with the HI846 and CSIPHY3 with the s5k3m5. */
 	camera@17 {
 		compatible = "galaxycore,gc2375h";
 		reg = <0x17>;
@@ -1461,7 +1493,7 @@
 		bias-disable;
 	};
 
-	cam_s5k3m5sx_default: cam-s5k3m5sx-default-state {
+	cam_s5k3m5_default: cam-s5k3m5-default-state {
 		rst-pins {
 			pins = "gpio22";
 			function = "gpio";
