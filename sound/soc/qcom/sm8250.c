@@ -63,9 +63,18 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_interval *channels = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 
 	rate->min = rate->max = 48000;
-	channels->min = channels->max = 2;
+	/* reatoll: wcd937x handset runs RX_CODEC_DMA_RX_0 as 1ch (vendor
+	 * mixer_paths Channels = One); 2ch stalls the CDC DMA. */
+	dev_err(rtd->dev, "DBG fixup link=%s cpu_id=%d ch %d-%d -> ",
+		rtd->dai_link->name, cpu_dai->id, channels->min, channels->max);
+	if (cpu_dai->id == RX_CODEC_DMA_RX_0)
+		channels->min = channels->max = 1;
+	else
+		channels->min = channels->max = 2;
+	dev_err(rtd->dev, "DBG fixup done ch %d-%d", channels->min, channels->max);
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 
 	return 0;

@@ -1359,7 +1359,17 @@ int ufshcd_pause_command_processing(struct ufs_hba *hba, u64 timeout_us)
 
 	mutex_lock(&hba->host->scan_mutex);
 	blk_mq_quiesce_tagset(&hba->host->tag_set);
-	down_write(&hba->clk_scaling_lock);
+	/*
+	 * Never wait for the scaling lock: a dev command that lost its
+	 * completion holds the lock as a reader for unbounded time. Report
+	 * -EBUSY instead of deadlocking the caller behind such a reader.
+	 */
+	if (!down_write_trylock(&hba->clk_scaling_lock)) {
+		ret = -EBUSY;
+		blk_mq_unquiesce_tagset(&hba->host->tag_set);
+		mutex_unlock(&hba->host->scan_mutex);
+		return ret;
+	}
 
 	if (ufshcd_wait_for_pending_cmds(hba, timeout_us)) {
 		ret = -EBUSY;
@@ -1456,7 +1466,21 @@ static int ufshcd_clock_scaling_prepare(struct ufs_hba *hba, u64 timeout_us)
 	mutex_lock(&hba->host->scan_mutex);
 	blk_mq_quiesce_tagset(&hba->host->tag_set);
 	mutex_lock(&hba->wb_mutex);
-	down_write(&hba->clk_scaling_lock);
+	/*
+	 * Never queue behind the scaling lock. A dev command that lost its
+	 * completion (e.g. an exception event handler blocked inside
+	 * blk_execute_rq()) holds the lock as a reader for unbounded time,
+	 * and a queued writer would then block every subsequent reader too,
+	 * including the dev commands that error recovery needs. Skip this
+	 * scaling round instead; devfreq polls again in 60 ms.
+	 */
+	if (!down_write_trylock(&hba->clk_scaling_lock)) {
+		ret = -EBUSY;
+		mutex_unlock(&hba->wb_mutex);
+		blk_mq_unquiesce_tagset(&hba->host->tag_set);
+		mutex_unlock(&hba->host->scan_mutex);
+		goto out;
+	}
 
 	if (!hba->clk_scaling.is_allowed ||
 	    ufshcd_wait_for_pending_cmds(hba, timeout_us)) {
@@ -6549,6 +6573,10 @@ static void ufshcd_exception_event_handler(struct work_struct *work)
 		return;
 	}
 
+	/* FIXME: remove once the idle UFS wedge trigger is identified */
+	dev_info(hba->dev, "%s: exception event status 0x%08x\n",
+		 __func__, status);
+
 	trace_ufshcd_exception_event(hba, status);
 
 	if (status & hba->ee_drv_mask & MASK_EE_URGENT_BKOPS)
@@ -7035,17 +7063,29 @@ again:
 		/*
 		 * Hold the scaling lock just in case dev cmds
 		 * are sent via bsg and/or sysfs.
+		 *
+		 * A dev command that lost its completion holds the scaling
+		 * lock as a reader and may never release it. Do not wait for
+		 * the write lock: skip the power mode restore and force a full
+		 * reset instead, which re-establishes the power mode and
+		 * completes the stuck dev command.
 		 */
-		down_write(&hba->clk_scaling_lock);
-		pmc_err = ufshcd_config_pwr_mode(hba, &hba->pwr_info,
-						 UFSHCD_PMC_POLICY_FORCE);
-		if (pmc_err) {
+		if (down_write_trylock(&hba->clk_scaling_lock)) {
+			pmc_err = ufshcd_config_pwr_mode(hba, &hba->pwr_info,
+							 UFSHCD_PMC_POLICY_FORCE);
+			if (pmc_err) {
+				needs_reset = true;
+				dev_err(hba->dev, "%s: Failed to restore power mode, err = %d\n",
+						__func__, pmc_err);
+			}
+			ufshcd_print_pwr_info(hba);
+			up_write(&hba->clk_scaling_lock);
+		} else {
 			needs_reset = true;
-			dev_err(hba->dev, "%s: Failed to restore power mode, err = %d\n",
-					__func__, pmc_err);
+			dev_err(hba->dev,
+				"%s: clk_scaling_lock busy, reset to restore power mode\n",
+				__func__);
 		}
-		ufshcd_print_pwr_info(hba);
-		up_write(&hba->clk_scaling_lock);
 		spin_lock_irqsave(hba->host->host_lock, flags);
 	}
 

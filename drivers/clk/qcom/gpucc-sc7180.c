@@ -162,7 +162,11 @@ static struct gdsc cx_gdsc = {
 	.pd = {
 		.name = "cx_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	/* SM7125: gpucc regs become unreachable once GPU CX is collapsed via
+	 * RPMh (external abort -> panic in gdsc_toggle_logic).  Keep the SW
+	 * vote so the domain stays on: retention-only domain.
+	 */
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = VOTABLE,
 };
 
@@ -173,7 +177,7 @@ static struct gdsc gx_gdsc = {
 		.name = "gx_gdsc",
 		.power_on = gdsc_gx_do_nothing_enable,
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = CLAMP_IO,
 };
 

@@ -77,6 +77,7 @@ int qcom_snd_sdw_startup(struct snd_pcm_substream *substream)
 	sruntime = sdw_alloc_stream(cpu_dai->name, SDW_STREAM_PCM);
 	if (!sruntime)
 		return -ENOMEM;
+	pr_info("qsq startup id=%d sruntime=%px", cpu_dai->id, sruntime);
 
 	for_each_rtd_codec_dais(rtd, i, codec_dai) {
 		ret = snd_soc_dai_set_stream(codec_dai, sruntime,
@@ -136,6 +137,7 @@ int qcom_snd_sdw_prepare(struct snd_pcm_substream *substream,
 		return 0;
 
 	sruntime = qcom_snd_sdw_get_stream(substream);
+	pr_info("qsq prep id=%d sruntime=%px sp=%d", cpu_dai->id, sruntime, *stream_prepared);
 	if (!sruntime)
 		return 0;
 
@@ -189,6 +191,7 @@ void qcom_snd_sdw_shutdown(struct snd_pcm_substream *substream)
 {
 	struct sdw_stream_runtime *sruntime = qcom_snd_sdw_get_stream(substream);
 
+	pr_info("qsq shutdown sruntime=%px", sruntime);
 	sdw_release_stream(sruntime);
 }
 EXPORT_SYMBOL_GPL(qcom_snd_sdw_shutdown);
@@ -203,6 +206,7 @@ int qcom_snd_sdw_hw_free(struct snd_pcm_substream *substream, bool *stream_prepa
 		return 0;
 
 	sruntime = qcom_snd_sdw_get_stream(substream);
+	pr_info("qsq hw_free id=%d sruntime=%px sp=%d", cpu_dai->id, sruntime, *stream_prepared);
 	if (sruntime && *stream_prepared) {
 		sdw_disable_stream(sruntime);
 		sdw_deprepare_stream(sruntime);

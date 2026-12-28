@@ -167,14 +167,221 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+/*
+ * FDT struct block tokens, big endian in the blob. This runs before libfdt is
+ * usable, so the encodings are spelled out here.
+ */
+#define FDT_TOK_BEGIN_NODE	0x00000001
+#define FDT_TOK_END_NODE	0x00000002
+#define FDT_TOK_PROP		0x00000003
+#define FDT_TOK_NOP		0x00000004
+#define FDT_TOK_END		0x00000009
+
+/* magic, totalsize, off_struct, off_strings, off_mem_rsvmap, version,
+ * last_comp_version, boot_cpuid_phys, size_strings, size_struct */
+#define FDT_HEADER_WORDS	10
+#define FDT_HEADER_BYTES	(FDT_HEADER_WORDS * 4)
+/* size_dt_strings/size_dt_struct were added in version 17 */
+#define FDT_VERSION_MIN		17
+#define FDT_VERSION_LAST	17
+
+/*
+ * Size in bytes of the struct block token at @off, or 0 if the token is not
+ * one we may rewrite or if it does not end before @limit (the end of the
+ * blob we mapped).
+ *
+ * Every length is bounded by a subtraction against the bytes that are left,
+ * so a bogus length can neither overflow the ALIGN() nor make the caller walk
+ * past the blob. The blob comes from the bootloader and is not trusted.
+ */
+static u32 __init fdt_token_span(const char *blob, u32 off, u32 limit)
+{
+	const char *p = blob + off;
+	u32 left = limit - off;
+	u32 tok = be32_to_cpup((const __be32 *)p);
+	u32 span, len, avail;
+	size_t name_len;
+
+	switch (tok) {
+	case FDT_TOK_NOP:
+	case FDT_TOK_END_NODE:
+	case FDT_TOK_END:
+		return 4;
+
+	case FDT_TOK_PROP:
+		/* tag, len, nameoff, data[ALIGN(len, 4)] */
+		if (left < 12)
+			return 0;
+		len = be32_to_cpup((const __be32 *)(p + 4));
+		/* len <= left - 12 <= 2MB, so the ALIGN() cannot overflow */
+		if (len > left - 12)
+			return 0;
+		span = 12 + ALIGN(len, 4);
+		return span <= left ? span : 0;
+
+	case FDT_TOK_BEGIN_NODE:
+		/* tag, NUL terminated name, padded to 4 bytes */
+		avail = left - 4;
+		name_len = strnlen(p + 4, avail);
+		if (name_len == avail)	/* unterminated name */
+			return 0;
+		/* name_len < avail <= 2MB, so the ALIGN() cannot overflow */
+		span = 4 + ALIGN(name_len + 1, 4);
+		return span <= left ? span : 0;
+
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Check that the struct block is a well formed token stream that ends with
+ * FDT_END inside the blob, before anything rewrites it. Returns 0 and the
+ * offset of that FDT_END, or -EINVAL when the blob must be left alone.
+ */
+static int __init fdt_validate_struct(const char *blob, u32 totalsize,
+				      u32 off_struct, u32 size_strings,
+				      u32 *end_off)
+{
+	u32 off = off_struct;
+	int depth = 0;
+
+	while (off <= totalsize && totalsize - off >= 4) {
+		u32 tok = be32_to_cpup((const __be32 *)(blob + off));
+		u32 span = fdt_token_span(blob, off, totalsize);
+
+		if (!span)
+			return -EINVAL;
+
+		if (tok == FDT_TOK_PROP) {
+			/* the property name must live in the strings block */
+			u32 nameoff = be32_to_cpup((const __be32 *)(blob + off + 8));
+
+			if (nameoff >= size_strings)
+				return -EINVAL;
+		}
+
+		if (tok == FDT_TOK_END) {
+			/* the tree must be completely closed */
+			if (depth)
+				return -EINVAL;
+			*end_off = off;
+			return 0;
+		}
+
+		if (tok == FDT_TOK_BEGIN_NODE)
+			depth++;
+		else if (tok == FDT_TOK_END_NODE && --depth < 0)
+			return -EINVAL;
+
+		off += span;
+	}
+
+	return -EINVAL;
+}
+
+/*
+ * Oplus ABL (RMX2061/reatoll) pads /chosen with FDT_NOP tokens when it
+ * merges its boot parameters into the device tree; some kernels then
+ * hang in early boot. Strip them in place before any parser walks the
+ * blob. Forward-only compaction (d <= s), single memmove pass.
+ *
+ * This runs on the fixmap mapping of whatever the bootloader passed, before
+ * the normal device tree validation, so the blob is checked against the
+ * mapped size (@mapped bytes) first and every token, name, property and
+ * header range is validated before the first byte is moved.
+ */
+static void __init early_fdt_strip_nops(void *fdt, u32 mapped)
+{
+	__be32 *b = fdt;
+	u32 totalsize, off_struct, off_strings, size_strings, version;
+	u32 end_off, s, d, span, nops = 0;
+
+	if (mapped < FDT_HEADER_BYTES)
+		return;
+
+	if (be32_to_cpu(b[0]) != cpu_to_be32(0xd00dfeed))
+		return;
+
+	totalsize = be32_to_cpu(b[1]);
+	off_struct = be32_to_cpu(b[2]);
+	off_strings = be32_to_cpu(b[3]);
+	version = be32_to_cpu(b[5]);
+	size_strings = be32_to_cpu(b[8]);
+
+	/* too old to describe its own struct/strings blocks */
+	if (version < FDT_VERSION_MIN || be32_to_cpu(b[6]) > FDT_VERSION_LAST)
+		return;
+
+	/* every range below is checked with a subtraction against the blob */
+	if (totalsize < FDT_HEADER_BYTES || totalsize > mapped)
+		return;
+	if (off_struct < FDT_HEADER_BYTES || off_struct > totalsize - 4)
+		return;
+	if (off_strings < FDT_HEADER_BYTES || off_strings > totalsize)
+		return;
+	if (size_strings > totalsize - off_strings)
+		return;
+
+	if (fdt_validate_struct(fdt, totalsize, off_struct, size_strings,
+				&end_off))
+		return;
+
+	/*
+	 * Compaction pass. The walk is bounded by end_off, which the validator
+	 * placed inside the blob, so every memmove stays within the mapping
+	 * and d <= s keeps the destination behind the source.
+	 */
+	for (s = off_struct, d = off_struct, span = 0; s < end_off; s += span) {
+		u32 tok;
+
+		span = fdt_token_span(fdt, s, end_off);
+		if (!span)
+			break;	/* validated above: cannot happen */
+
+		tok = be32_to_cpup((const __be32 *)((char *)fdt + s));
+		if (tok == FDT_TOK_NOP) {
+			nops++;
+			continue;
+		}
+
+		if (d != s)
+			memmove((char *)fdt + d, (char *)fdt + s, span);
+		d += span;
+	}
+
+	if (!nops)
+		return;		/* nothing stripped: leave the blob untouched */
+
+	/* new FDT_END, at worst where the old one was */
+	*(__be32 *)((char *)fdt + d) = cpu_to_be32(FDT_TOK_END);
+	d += 4;
+
+	/* size_dt_struct of the compacted block */
+	b[9] = cpu_to_be32(d - off_struct);
+
+	/*
+	 * Shrink the blob to the strings block that now follows the compacted
+	 * struct block, but only when that end really covers it: a blob that
+	 * keeps its blocks in another order keeps its original size.
+	 * off_strings + size_strings <= totalsize <= 2MB, no overflow.
+	 */
+	if (ALIGN(off_strings + size_strings, 4) >= d)
+		b[1] = cpu_to_be32(ALIGN(off_strings + size_strings, 4));
+
+	pr_notice("FDT: stripped %u NOPs from /chosen padding\n", nops);
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
 
-	if (dt_virt)
+	if (dt_virt) {
 		memblock_reserve(dt_phys, size);
+		early_fdt_strip_nops(dt_virt, size);
+	}
 
 	/*
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.

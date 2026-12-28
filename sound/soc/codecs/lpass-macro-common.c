@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (c) 2022, The Linux Foundation. All rights reserved.
 
+#include <linux/clk.h>
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -19,8 +20,45 @@ struct lpass_macro *lpass_macro_pds_init(struct device *dev)
 	struct lpass_macro *l_pds;
 	int ret;
 
-	if (!of_property_present(dev->of_node, "power-domains"))
-		return NULL;
+	if (!of_property_present(dev->of_node, "power-domains")) {
+		/*
+		 * reatoll port: on the older LPASS generations (sc7180/sm7125/
+		 * sm8250) the macro/dcodec core-hw votes are described in DT as
+		 * q6afecc vote clocks (LPASS_HW_MACRO_VOTE / LPASS_HW_DCODEC_VOTE),
+		 * not as power domains. Upstream never enables them, but the stock
+		 * Android ADSP firmware expects the HLOS to vote for the LPASS core
+		 * hw before the codec-DMA path will run: the vendor bolero-clk-rsc
+		 * does exactly this through the audio-ref-clk core-hw vote clock.
+		 * Without the vote every CDC-DMA stream opens cleanly but the FE
+		 * hw_ptr never advances and aplay fails with EIO after ~600 ms.
+		 */
+		l_pds = devm_kzalloc(dev, sizeof(*l_pds), GFP_KERNEL);
+		if (!l_pds)
+			return ERR_PTR(-ENOMEM);
+
+		l_pds->macro_clk = devm_clk_get_optional(dev, "macro");
+		if (IS_ERR(l_pds->macro_clk))
+			return ERR_CAST(l_pds->macro_clk);
+
+		l_pds->dcodec_clk = devm_clk_get_optional(dev, "dcodec");
+		if (IS_ERR(l_pds->dcodec_clk))
+			return ERR_CAST(l_pds->dcodec_clk);
+
+		if (!l_pds->macro_clk && !l_pds->dcodec_clk)
+			return NULL;
+
+		ret = clk_prepare_enable(l_pds->macro_clk);
+		if (ret)
+			return ERR_PTR(ret);
+
+		/* The dcodec vote (hw block 4) is mainline-only; older ADSP
+		 * firmware may reject it. Warn but do not fail the probe. */
+		ret = clk_prepare_enable(l_pds->dcodec_clk);
+		if (ret)
+			dev_warn(dev, "dcodec core-hw vote failed (%d), continuing\n", ret);
+
+		return l_pds;
+	}
 
 	l_pds = devm_kzalloc(dev, sizeof(*l_pds), GFP_KERNEL);
 	if (!l_pds)
@@ -60,7 +98,10 @@ EXPORT_SYMBOL_GPL(lpass_macro_pds_init);
 
 void lpass_macro_pds_exit(struct lpass_macro *pds)
 {
-	if (pds) {
+	if (pds && (pds->macro_clk || pds->dcodec_clk)) {
+		clk_disable_unprepare(pds->dcodec_clk);
+		clk_disable_unprepare(pds->macro_clk);
+	} else if (pds) {
 		pm_runtime_put(pds->macro_pd);
 		dev_pm_domain_detach(pds->macro_pd, false);
 		pm_runtime_put(pds->dcodec_pd);

@@ -10,6 +10,7 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/debugfs.h>
 #include <linux/kthread.h>
+#include <linux/pm_qos.h>
 #include <linux/seq_file.h>
 
 #include <drm/drm_atomic.h>
@@ -212,6 +213,10 @@ struct dpu_encoder_virt {
 	u32 idle_timeout;
 
 	bool wide_bus_en;
+
+	/* RMX2061: CPU DMA latency PM QoS held while the pipeline is ON */
+	struct pm_qos_request pm_qos_cpu_req;
+	bool pm_qos_cpu_active;
 
 	/* DSC configuration */
 	struct drm_dsc_config *dsc;
@@ -893,6 +898,28 @@ static void _dpu_encoder_resource_disable(struct drm_encoder *drm_enc)
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
 }
 
+/* RMX2061 private (#92): cap CPU DMA exit latency while the display
+ * pipeline is active. Mirrors vendor qcom,sde-qos-cpu-dma-latency=<300>
+ * from atoll-sde.dtsi (vendor gates it to cmd-mode encoders; here it is
+ * an experiment against commit-tail wake jitter / fetch-swap misses).
+ */
+#define DPU_ENC_CPU_DMA_LATENCY_US 300
+
+static void _dpu_encoder_pm_qos_update(struct dpu_encoder_virt *dpu_enc,
+				bool on)
+{
+#ifdef CONFIG_CPU_IDLE
+	if (on && !dpu_enc->pm_qos_cpu_active) {
+		cpu_latency_qos_add_request(&dpu_enc->pm_qos_cpu_req,
+					DPU_ENC_CPU_DMA_LATENCY_US);
+		dpu_enc->pm_qos_cpu_active = true;
+	} else if (!on && dpu_enc->pm_qos_cpu_active) {
+		cpu_latency_qos_remove_request(&dpu_enc->pm_qos_cpu_req);
+		dpu_enc->pm_qos_cpu_active = false;
+	}
+#endif
+}
+
 static int dpu_encoder_resource_control(struct drm_encoder *drm_enc,
 		u32 sw_event)
 {
@@ -951,6 +978,8 @@ static int dpu_encoder_resource_control(struct drm_encoder *drm_enc,
 			_dpu_encoder_resource_enable(drm_enc);
 
 		dpu_enc->rc_state = DPU_ENC_RC_STATE_ON;
+
+		_dpu_encoder_pm_qos_update(dpu_enc, true);
 
 		trace_dpu_enc_rc(DRMID(drm_enc), sw_event,
 				 dpu_enc->idle_pc_supported, dpu_enc->rc_state,
@@ -1046,6 +1075,8 @@ static int dpu_encoder_resource_control(struct drm_encoder *drm_enc,
 			_dpu_encoder_resource_disable(drm_enc);
 
 		dpu_enc->rc_state = DPU_ENC_RC_STATE_OFF;
+
+		_dpu_encoder_pm_qos_update(dpu_enc, false);
 
 		trace_dpu_enc_rc(DRMID(drm_enc), sw_event,
 				 dpu_enc->idle_pc_supported, dpu_enc->rc_state,
@@ -1496,6 +1527,13 @@ void dpu_encoder_underrun_callback(struct drm_encoder *drm_enc,
 
 	DPU_ATRACE_BEGIN("encoder_underrun_callback");
 	atomic_inc(&phy_enc->underrun_cnt);
+
+	/* sm7125 flicker telemetry: rate-limited dmesg line so visible
+	 * flashes get timestamps (IRQ-safe printk); the debugfs 'status'
+	 * underrun counter stays the precise tally.
+	 */
+	dev_info_ratelimited(drm_enc->dev->dev, "DPU underrun #%d\n",
+			     atomic_read(&phy_enc->underrun_cnt));
 
 	/* trigger dump only on the first underrun */
 	if (atomic_read(&phy_enc->underrun_cnt) == 1)

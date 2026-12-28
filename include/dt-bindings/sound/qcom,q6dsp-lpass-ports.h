@@ -152,6 +152,10 @@
 #define LPI_MI2S_TX_4		146
 #define SENARY_MI2S_RX		147
 #define SENARY_MI2S_TX		148
+/* The voice services' pseudo ports: a call's recording, and sound played into its uplink */
+#define INCALL_RECORD_RX		149
+#define INCALL_RECORD_TX		150
+#define VOICE_PLAYBACK_TX		151
 
 #define LPASS_CLK_ID_PRI_MI2S_IBIT	1
 #define LPASS_CLK_ID_PRI_MI2S_EBIT	2
@@ -236,6 +240,15 @@
 #define LPASS_HW_AVTIMER_VOTE		101
 #define LPASS_HW_MACRO_VOTE		102
 #define LPASS_HW_DCODEC_VOTE		103
+
+/* Techpack LPASS clock ids (names match the q6afe-clocks driver table).
+ * The SM7125 ADSP firmware only accepts these for the LPASS macros.
+ */
+#define LPASS_CLK_ID_TP_VA_CORE_MCLK		0x30B
+#define LPASS_CLK_ID_TP_VA_CORE_NPL_MCLK	0x310
+#define LPASS_CLK_ID_TP_TX_CORE_MCLK		0x30C
+#define LPASS_CLK_ID_TP_TX_CORE_NPL_MCLK	0x30D
+#define LPASS_CLK_ID_TP_RX_CORE_NPL_MCLK	0x30F
 
 #define Q6AFE_MAX_CLK_ID			104
 

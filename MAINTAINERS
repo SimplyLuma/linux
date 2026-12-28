@@ -22338,6 +22338,13 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Maintained
 F:	drivers/firmware/qcom/qcom_qseecom.c
 
+QUALCOMM QSEECOM TEE DRIVER
+M:	Dawid Wróbel <me@dawidwrobel.com>
+L:	linux-arm-msm@vger.kernel.org
+S:	Maintained
+F:	Documentation/tee/qseecom.rst
+F:	drivers/tee/qseecom/
+
 QUALCOMM QSEECOM UEFISECAPP DRIVER
 M:	Maximilian Luz <luzmaximilian@gmail.com>
 L:	linux-arm-msm@vger.kernel.org
@@ -24097,6 +24104,13 @@ S:	Maintained
 T:	git git://linuxtv.org/media_tree.git
 F:	Documentation/devicetree/bindings/media/i2c/samsung,s5k3m5.yaml
 F:	drivers/media/i2c/s5k3m5.c
+
+SAMSUNG S5K3M5SX CAMERA DRIVER
+M:	Davide Ariel Rossolato <arielrossolato@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Odd fixes
+F:	Documentation/devicetree/bindings/media/i2c/samsung,s5k3m5sx.yaml
+F:	drivers/media/i2c/s5k3m5sx.c
 
 SAMSUNG S5K5BAF CAMERA DRIVER
 M:	Sylwester Nawrocki <s.nawrocki@samsung.com>

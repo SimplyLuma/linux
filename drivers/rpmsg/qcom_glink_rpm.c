@@ -159,7 +159,7 @@ static unsigned int glink_rpm_tx_write_one(struct glink_rpm_pipe *pipe,
 	return head;
 }
 
-static void glink_rpm_tx_write(struct qcom_glink_pipe *glink_pipe,
+static int glink_rpm_tx_write(struct qcom_glink_pipe *glink_pipe,
 			       const void *hdr, size_t hlen,
 			       const void *data, size_t dlen)
 {
@@ -172,7 +172,7 @@ static void glink_rpm_tx_write(struct qcom_glink_pipe *glink_pipe,
 
 	/* Header length comes from glink native and is always 4 byte aligned */
 	if (WARN(hlen % 4, "Glink Header length must be 4 bytes aligned\n"))
-		return;
+		return -EINVAL;
 
 	/*
 	 * Move the unaligned tail of the message to the padding chunk, to
@@ -190,6 +190,8 @@ static void glink_rpm_tx_write(struct qcom_glink_pipe *glink_pipe,
 	if (pad)
 		head = glink_rpm_tx_write_one(pipe, head, padding, pad);
 	writel(head, pipe->head);
+
+	return 0;
 }
 
 static void glink_rpm_tx_kick(struct qcom_glink_pipe *glink_pipe)

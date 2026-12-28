@@ -266,6 +266,39 @@ config VIDEO_IMX355
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx355.
 
+config VIDEO_IMX471
+	tristate "Sony IMX471 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX471 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx471.
+
+config VIDEO_GC2375H
+	tristate "GalaxyCore GC2375H sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 driver for the GalaxyCore GC2375H 2 megapixel camera.
+
+config VIDEO_GC8054
+	tristate "GalaxyCore GC8054 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 driver for the GalaxyCore GC8054 8 megapixel camera.
+
+config VIDEO_S5KGW1
+	tristate "Samsung S5KGW1 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 driver for the Samsung S5KGW1 64 megapixel camera.
+
+config VIDEO_BU64253
+	tristate "ROHM BU64253GWZ lens driver support"
+	help
+	  This is a Video4Linux2 driver for the ROHM BU64253GWZ autofocus voice-coil motor.
+
 config VIDEO_IMX412
 	tristate "Sony IMX412 sensor support"
 	depends on OF
@@ -780,6 +813,17 @@ config VIDEO_S5K3M5
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5k3m5.
+
+config VIDEO_S5K3M5SX
+	tristate "Samsung S5K3M5SX sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Samsung S5K3M5SX 13MP raw
+	  camera sensor variant used by the Realme 6 Pro. Its register settings,
+	  power supplies and link frequencies differ from the mainline S5K3M5.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3m5sx.
 
 config VIDEO_S5K5BAF
 	tristate "Samsung S5K5BAF sensor support"

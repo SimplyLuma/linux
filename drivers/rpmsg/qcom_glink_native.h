@@ -21,9 +21,14 @@ struct qcom_glink_pipe {
 		     unsigned int offset, size_t count);
 	void (*advance)(struct qcom_glink_pipe *glink_pipe, size_t count);
 
-	void (*write)(struct qcom_glink_pipe *glink_pipe,
-		      const void *hdr, size_t hlen,
-		      const void *data, size_t dlen);
+	/*
+	 * Publish one message to the remote side. Returns 0 on success, or a
+	 * negative errno when the transport could not take the message (the
+	 * packet must then be treated as not sent by the caller).
+	 */
+	int (*write)(struct qcom_glink_pipe *glink_pipe,
+		     const void *hdr, size_t hlen,
+		     const void *data, size_t dlen);
 	void (*kick)(struct qcom_glink_pipe *glink_pipe);
 };
 
