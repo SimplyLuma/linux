@@ -47,6 +47,8 @@
 #include <linux/unaligned.h>
 #include <linux/wait.h>
 
+#include <asm/barrier.h>
+
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/firmware/qcom/qcom_tzmem.h>
 #include <linux/soc/qcom/mdt_loader.h>
@@ -1038,6 +1040,7 @@ static int qseecom_tee_listener_service(struct qcom_scm_qseecom_listener *scm)
 		}
 
 		/* Show the supplicant the request TZ left in its own buffer. */
+		rmb();
 		memcpy(sva, listener->buf, listener->len);
 
 		supp->req = listener;
@@ -1064,13 +1067,10 @@ static int qseecom_tee_listener_service(struct qcom_scm_qseecom_listener *scm)
 		status = left ? supp->status : QSEECOM_LISTENER_FAILURE;
 
 		/*
-		 * Hand the answer to TZ only if the supplicant reported
-		 * success. On failure the secure world is told so and does not
-		 * read the buffer, and copying a half-written reply into it
-		 * would be worse than not answering at all.
+		 * The reply is copied into listener->buf synchronously by
+		 * qseecom_tee_supp_send() before returning to userspace, so
+		 * userspace cannot race-zero sva before the TA thread wakes up.
 		 */
-		if (status == QSEECOM_LISTENER_SUCCESS)
-			memcpy(listener->buf, sva, listener->len);
 
 		supp->req = NULL;
 		supp->taken = false;
@@ -1255,8 +1255,20 @@ static int qseecom_tee_supp_send(struct tee_context *ctx, u32 ret,
 		 * whatever was in it, which has been observed to hang the
 		 * secure world until the watchdog fires.
 		 */
-		supp->status = ret ? QSEECOM_LISTENER_FAILURE :
-				     QSEECOM_LISTENER_SUCCESS;
+		if (!ret) {
+			void *sva = tee_shm_get_va(supp->req->shm, 0);
+
+			if (IS_ERR(sva)) {
+				supp->status = QSEECOM_LISTENER_FAILURE;
+			} else {
+				/* Copy synchronously before returning to userspace. */
+				memcpy(supp->req->buf, sva, supp->req->len);
+				wmb();
+				supp->status = QSEECOM_LISTENER_SUCCESS;
+			}
+		} else {
+			supp->status = QSEECOM_LISTENER_FAILURE;
+		}
 		supp->answered = true;
 	}
 
