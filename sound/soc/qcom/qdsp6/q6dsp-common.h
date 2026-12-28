@@ -4,6 +4,7 @@
 #define __Q6DSP_COMMON_H__
 
 #include <linux/kernel.h>
+#include <linux/of.h>
 
 #define PCM_MAX_NUM_CHANNEL  8
 #define PCM_CHANNEL_NULL 0
@@ -21,5 +22,11 @@
 
 int q6dsp_map_channels(u8 ch_map[PCM_MAX_NUM_CHANNEL], int ch);
 int q6dsp_get_channel_allocation(int channels);
+
+/* sm7150's ADSP is driven with the vendor's newer AFE/ADM/ASM commands. */
+static inline bool q6dsp_is_sm7150(void)
+{
+	return of_machine_is_compatible("qcom,sm7150");
+}
 
 #endif /* __Q6DSP_COMMON_H__ */

@@ -324,6 +324,10 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
 	if (ret)
 		return ret;
 
+	/* WCN3990 firmware does not answer a key removal */
+	if (cmd == DISABLE_KEY && QCA_REV_WCN3990(ar))
+		return 0;
+
 	time_left = wait_for_completion_timeout(&ar->install_key_done, 3 * HZ);
 	if (time_left == 0)
 		return -ETIMEDOUT;

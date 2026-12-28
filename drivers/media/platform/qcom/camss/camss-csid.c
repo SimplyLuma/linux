@@ -29,6 +29,8 @@
 /* offset of CSID registers in VFE region for VFE 480 */
 #define VFE_480_CSID_OFFSET 0x1200
 #define VFE_480_LITE_CSID_OFFSET 0x200
+/* offset of CSID registers in VFE region for SM7150 (VFE 175) */
+#define VFE_7150_CSID_OFFSET 0x4000
 
 #define CSID_HW_VERSION		0x0
 #define		HW_VERSION_STEPPING	0
@@ -1113,7 +1115,11 @@ int msm_csid_subdev_init(struct camss *camss, struct csid_device *csid,
 
 	/* Memory */
 
-	if (camss->res->version == CAMSS_8250) {
+	if (camss->res->version == CAMSS_7150) {
+		/* as on titan 480, but only the two full IFEs have a CSID here */
+		csid->base = csid->res->parent_dev_ops->get_base_address(camss, id)
+			+ VFE_7150_CSID_OFFSET;
+	} else if (camss->res->version == CAMSS_8250) {
 		/* for titan 480, CSID registers are inside the VFE region,
 		 * between the VFE "top" and "bus" registers. this requires
 		 * VFE to be initialized before CSID
@@ -1278,6 +1284,8 @@ static int csid_link_setup(struct media_entity *entity,
 			csid->phy.lane_cnt = tpg->res->lane_cnt;
 			csid->phy.csiphy_id = tpg->id;
 			csid->phy.lane_assign = csid_get_lane_assign(NULL, csid->phy.lane_cnt);
+			/* The TPG feeds the D-PHY decode path, as before C-PHY support. */
+			csid->phy.bus_type = V4L2_MBUS_CSI2_DPHY;
 			csid->tpg_linked = true;
 		} else {
 			csiphy = v4l2_get_subdevdata(sd);
@@ -1292,6 +1300,8 @@ static int csid_link_setup(struct media_entity *entity,
 			lane_cfg = &csiphy->cfg.csi2->lane_cfg;
 			csid->phy.lane_cnt = lane_cfg->num_data;
 			csid->phy.lane_assign = csid_get_lane_assign(lane_cfg, lane_cfg->num_data);
+			/* The receiver needs to know whether it is decoding D-PHY or C-PHY. */
+			csid->phy.bus_type = csiphy->cfg.csi2->bus_type;
 			csid->tpg_linked = false;
 		}
 	}

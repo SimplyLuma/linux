@@ -5228,9 +5228,18 @@ static int hci_dev_setup_sync(struct hci_dev *hdev)
 	 *
 	 * In case any of them is set, the controller has to
 	 * start up as unconfigured.
+	 *
+	 * Outside the setup stage this runs only for controllers
+	 * with HCI_QUIRK_NON_PERSISTENT_SETUP. If their setup
+	 * callback fails there, the address was simply never
+	 * programmed; the controller is no less configured than
+	 * before. Marking it unconfigured would drop it from the
+	 * index list without an Index Removed event, and nothing
+	 * clears the flag again, so leave it alone and just fail.
 	 */
-	if (hci_test_quirk(hdev, HCI_QUIRK_EXTERNAL_CONFIG) ||
-	    invalid_bdaddr)
+	if ((!ret || hci_dev_test_flag(hdev, HCI_SETUP)) &&
+	    (hci_test_quirk(hdev, HCI_QUIRK_EXTERNAL_CONFIG) ||
+	     invalid_bdaddr))
 		hci_dev_set_flag(hdev, HCI_UNCONFIGURED);
 
 	/* For an unconfigured controller it is required to

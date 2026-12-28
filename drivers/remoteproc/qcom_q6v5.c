@@ -165,7 +165,19 @@ static irqreturn_t q6v5_handover_interrupt(int irq, void *data)
 	struct qcom_q6v5 *q6v5 = data;
 
 	if (q6v5->handover_issued) {
-		dev_err(q6v5->dev, "Handover signaled, but it already happened\n");
+		/*
+		 * On some platforms this fires continuously - measured at
+		 * ~4 times a second, forever, on an SM7150 phone with a
+		 * perfectly working modem. Logged at every occurrence it
+		 * drowns the kernel log: it filled a 1 MiB ramoops console
+		 * buffer with 10854 copies of this one line, wiping every
+		 * trace of the crash that buffer existed to preserve.
+		 *
+		 * Say it once. The condition is worth knowing about, but
+		 * repeating it destroys more information than it provides.
+		 */
+		dev_err_once(q6v5->dev,
+			     "Handover signaled, but it already happened\n");
 		return IRQ_HANDLED;
 	}
 

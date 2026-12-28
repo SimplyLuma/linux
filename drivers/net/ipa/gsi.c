@@ -806,6 +806,13 @@ static struct gsi_trans *gsi_channel_trans_last(struct gsi_channel *channel)
 	return trans;
 }
 
+/* How long to wait for an underway transaction to complete before giving up.
+ * A transaction that is making progress completes in milliseconds; anything
+ * beyond this means the far end is not going to answer -- typically because
+ * the modem went down underneath us.
+ */
+#define TRANS_QUIESCE_TIMEOUT_MS	2000
+
 /* Wait for transaction activity on a channel to complete */
 static void gsi_channel_trans_quiesce(struct gsi_channel *channel)
 {
@@ -814,7 +821,16 @@ static void gsi_channel_trans_quiesce(struct gsi_channel *channel)
 	/* Get the last transaction, and wait for it to complete */
 	trans = gsi_channel_trans_last(channel);
 	if (trans) {
-		wait_for_completion(&trans->completion);
+		if (!wait_for_completion_timeout(&trans->completion,
+						 msecs_to_jiffies(TRANS_QUIESCE_TIMEOUT_MS)))
+			dev_err(channel->gsi->dev,
+				"channel %u: timed out waiting for transaction to complete\n",
+				gsi_channel_id(channel));
+
+		/* Drop our reference either way; the transaction is
+		 * refcounted, so releasing it here is safe even if hardware
+		 * completes it later.
+		 */
 		gsi_trans_free(trans);
 	}
 }

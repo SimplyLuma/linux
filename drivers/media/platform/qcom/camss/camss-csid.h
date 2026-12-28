@@ -70,6 +70,8 @@ struct csid_phy_config {
 	u32 lane_assign;
 	u32 en_vc;
 	u8 need_vc_update;
+	/* V4L2_MBUS_CSI2_DPHY or V4L2_MBUS_CSI2_CPHY */
+	enum v4l2_mbus_type bus_type;
 };
 
 struct csid_device;

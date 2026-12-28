@@ -7,6 +7,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 
@@ -41,6 +42,7 @@
 struct dw9807_device {
 	struct v4l2_ctrl_handler ctrls_vcm;
 	struct v4l2_subdev sd;
+	struct regulator *vcc;
 	u16 current_val;
 };
 
@@ -185,6 +187,20 @@ static int dw9807_probe(struct i2c_client *client)
 	if (dw9807_dev == NULL)
 		return -ENOMEM;
 
+	/*
+	 * Supply for the coil driver. The chip answers on I2C off the sensor's
+	 * digital supply, so without this the lens acknowledges every position
+	 * and never moves. Boards that do not describe it get a dummy.
+	 */
+	dw9807_dev->vcc = devm_regulator_get(&client->dev, "vcc");
+	if (IS_ERR(dw9807_dev->vcc))
+		return PTR_ERR(dw9807_dev->vcc);
+
+	rval = regulator_enable(dw9807_dev->vcc);
+	if (rval)
+		return dev_err_probe(&client->dev, rval,
+				     "failed to enable vcc: %d\n", rval);
+
 	v4l2_i2c_subdev_init(&dw9807_dev->sd, client, &dw9807_ops);
 	dw9807_dev->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	dw9807_dev->sd.internal_ops = &dw9807_int_ops;
@@ -210,6 +226,7 @@ static int dw9807_probe(struct i2c_client *client)
 	return 0;
 
 err_cleanup:
+	regulator_disable(dw9807_dev->vcc);
 	v4l2_ctrl_handler_free(&dw9807_dev->ctrls_vcm);
 	media_entity_cleanup(&dw9807_dev->sd.entity);
 
@@ -222,6 +239,9 @@ static void dw9807_remove(struct i2c_client *client)
 	struct dw9807_device *dw9807_dev = sd_to_dw9807_vcm(sd);
 
 	pm_runtime_disable(&client->dev);
+	if (!pm_runtime_status_suspended(&client->dev))
+		regulator_disable(dw9807_dev->vcc);
+	pm_runtime_set_suspended(&client->dev);
 
 	dw9807_subdev_cleanup(dw9807_dev);
 }
@@ -230,6 +250,13 @@ static void dw9807_remove(struct i2c_client *client)
  * This function sets the vcm position, so it consumes least current
  * The lens position is gradually moved in units of DW9807_CTRL_STEPS,
  * to make the movements smoothly.
+ */
+/*
+ * I2C failures here are logged but not propagated. On boards where the lens
+ * shares the sensor's digital supply it is only reachable while the camera is
+ * powered, and a runtime PM callback that returns an error makes the core
+ * latch power.runtime_error, after which every later operation - including
+ * opening the subdev - fails with EINVAL for good.
  */
 static int __maybe_unused dw9807_vcm_suspend(struct device *dev)
 {
@@ -249,12 +276,10 @@ static int __maybe_unused dw9807_vcm_suspend(struct device *dev)
 
 	/* Power down */
 	ret = i2c_master_send(client, tx_data, sizeof(tx_data));
-	if (ret < 0) {
-		dev_err(&client->dev, "I2C write CTL fail ret = %d\n", ret);
-		return ret;
-	}
+	if (ret < 0)
+		dev_err_once(&client->dev, "I2C write CTL fail ret = %d\n", ret);
 
-	return 0;
+	return regulator_disable(dw9807_dev->vcc);
 }
 
 /*
@@ -271,12 +296,14 @@ static int  __maybe_unused dw9807_vcm_resume(struct device *dev)
 	const char tx_data[2] = { DW9807_CTL_ADDR, 0x00 };
 	int ret, val;
 
+	ret = regulator_enable(dw9807_dev->vcc);
+	if (ret)
+		return ret;
+
 	/* Power on */
 	ret = i2c_master_send(client, tx_data, sizeof(tx_data));
-	if (ret < 0) {
-		dev_err(&client->dev, "I2C write CTL fail ret = %d\n", ret);
-		return ret;
-	}
+	if (ret < 0)
+		dev_err_once(&client->dev, "I2C write CTL fail ret = %d\n", ret);
 
 	for (val = dw9807_dev->current_val % DW9807_CTRL_STEPS;
 	     val < dw9807_dev->current_val + DW9807_CTRL_STEPS - 1;
@@ -300,7 +327,7 @@ static const struct of_device_id dw9807_of_table[] = {
 MODULE_DEVICE_TABLE(of, dw9807_of_table);
 
 static const struct dev_pm_ops dw9807_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(dw9807_vcm_suspend, dw9807_vcm_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(dw9807_vcm_suspend, dw9807_vcm_resume, NULL)
 };
 

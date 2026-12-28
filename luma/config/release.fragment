@@ -17,8 +17,11 @@ CONFIG_QCOM_SOCINFO=y
 CONFIG_QCOM_STATS=y
 
 # milos =m; sm8550 =y. Not on the sm8550 boot path (UFS root).
-CONFIG_PHY_QCOM_QMP_COMBO=m
 CONFIG_PHY_QCOM_QMP_PCIE=m
+
+# sm7150, sm8550 =y; milos =m. sm7150's boot ramdisk brings up USB, its only
+# port, before the root filesystem and carries no modules.
+CONFIG_PHY_QCOM_QMP_COMBO=y
 
 # sm7250 =m; sm8550 =y.
 CONFIG_QCOM_CPUCP_MBOX=m
@@ -29,6 +32,31 @@ CONFIG_QCOM_Q6V5_PAS=m
 
 # sm7250 =y; sm8550 =m. An audio codec, not on any boot path.
 CONFIG_SND_SOC_WCD938X_SDW=m
+
+# sm7150 =y; sm7250 (QUSB2, Type-C) and sm8550 (SLIMbus) =m.
+CONFIG_PHY_QCOM_QUSB2=y
+CONFIG_TYPEC_QCOM_PMIC=y
+CONFIG_SLIMBUS=y
+
+# sm7150 =y; sm8650 =m. sm7150's boot ramdisk carries no modules, and its
+# display, touch, charger and modem services run on these.
+CONFIG_DRM_MSM=y
+CONFIG_I2C_QCOM_GENI=y
+CONFIG_QCOM_GPI_DMA=y
+CONFIG_QCOM_SPMI_ADC5=y
+CONFIG_QCOM_SPMI_ADC_TM5=y
+CONFIG_QCOM_SPMI_TEMP_ALARM=y
+CONFIG_QRTR=y
+CONFIG_QRTR_SMD=y
+CONFIG_SPI_QCOM_GENI=y
+
+# sm7150 =y; luma.fragment, milos and sm8550 =m. sm7150 mounts its composefs
+# root without modules.
+CONFIG_EROFS_FS=y
+
+# sm7250 =y; sm7150 =m. Audio amplifiers, not on any boot path.
+CONFIG_SND_SOC_CS35L41_I2C=m
+CONFIG_SND_SOC_TAS2562=m
 
 # The zram default compressor is a choice: sm7250 picks LZ4, milos and
 # sm8550 pick zstd, as the Fairphone 6 runs it.

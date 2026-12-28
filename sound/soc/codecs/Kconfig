@@ -307,6 +307,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_WCD937X_SDW
 	imply SND_SOC_WCD938X_SDW
 	imply SND_SOC_WCD939X_SDW
+	imply SND_SOC_WCN_BT_SLIM
 	imply SND_SOC_LPASS_MACRO_COMMON
 	imply SND_SOC_LPASS_RX_MACRO
 	imply SND_SOC_LPASS_TX_MACRO
@@ -2508,6 +2509,22 @@ config SND_SOC_WCD939X_SDW
 	help
 	  The WCD9390/9395 is a audio codec IC Integrated in
 	  Qualcomm SoCs like SM8650.
+
+config SND_SOC_WCN_BT_SLIM
+	tristate "Qualcomm WCN399x Bluetooth audio over SLIMBus"
+	depends on SLIMBUS
+	help
+	  Say Y or M if you want to route Bluetooth call audio on a Qualcomm
+	  platform whose WCN399x combo chip is reached over SLIMBus.
+
+	  On these SoCs a circuit-switched call never crosses the CPU: the
+	  modem's vocoder and the audio DSP talk to each other directly, and
+	  the DSP reaches a Bluetooth headset over SLIMBus. This driver owns
+	  the far end of that link - it enumerates the chip and configures its
+	  SCO ports so the DSP's stream has somewhere to land.
+
+	  Without it a Bluetooth call is silent in both directions even though
+	  the routing looks perfectly healthy.
 
 config SND_SOC_WM0010
 	tristate

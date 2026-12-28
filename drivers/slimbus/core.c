@@ -73,6 +73,23 @@ static int slim_device_probe(struct device *dev)
 	ret = slim_get_logical_addr(sbdev);
 	if (!ret) {
 		slim_device_update_status(sbdev, SLIM_DEVICE_STATUS_UP);
+	} else if (sbdrv->laddr_optional) {
+		/*
+		 * The device has not turned up on the bus yet. Deferring here
+		 * would undo everything probe() just registered - for a codec,
+		 * the ASoC component its sound card is waiting for - and undo
+		 * it again on every retry, so a chip that takes seconds to
+		 * enumerate leaves its consumers waiting forever on something
+		 * that keeps being torn down.
+		 *
+		 * Nothing is lost by staying bound: slim_device_alloc_laddr()
+		 * calls slim_device_update_status() whenever an address is
+		 * assigned, including from slim_device_report_present() when
+		 * the device finally announces itself, so the driver is still
+		 * told the moment it happens.
+		 */
+		dev_dbg(&sbdev->dev, "no logical address yet, staying bound\n");
+		ret = 0;
 	} else {
 		dev_err(&sbdev->dev, "Failed to get logical address\n");
 		ret = -EPROBE_DEFER;

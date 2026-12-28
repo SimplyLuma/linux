@@ -344,6 +344,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 	case CAMSS_2290:
 	case CAMSS_6150:
 	case CAMSS_6350:
+	case CAMSS_7150:
 	case CAMSS_7280:
 	case CAMSS_8x96:
 	case CAMSS_8250:
@@ -1106,6 +1107,23 @@ int vfe_get(struct vfe_device *vfe)
 		if (ret < 0)
 			goto error_pm_runtime_get;
 
+		/*
+		 * Arm the interrupt BEFORE resetting. vfe_reset() waits for a
+		 * reset-done interrupt, so with the line still disabled it can
+		 * only ever time out - which is exactly what happened: every
+		 * VIDIOC_STREAMON failed with -EIO and "VFE reset timeout".
+		 *
+		 * Doing it here is still safe, and keeps what the disabled line
+		 * was protecting: the power domain is on, pm_runtime is resumed
+		 * and the clocks are running, so the handler can touch VFE
+		 * registers.
+		 *
+		 * This is also what the vendor driver does: it subscribes the
+		 * reset interrupt right before issuing the reset and
+		 * unsubscribes it afterwards (cam_vfe_reset(), cam_vfe_core.c).
+		 */
+		enable_irq(vfe->irq);
+
 		ret = vfe_reset(vfe);
 		if (ret < 0)
 			goto error_reset;
@@ -1127,6 +1145,8 @@ int vfe_get(struct vfe_device *vfe)
 	return 0;
 
 error_reset:
+	/* Undo the enable_irq() above before the clocks go away. */
+	disable_irq(vfe->irq);
 	camss_disable_clocks(vfe->nclocks, vfe->clock);
 
 error_pm_runtime_get:
@@ -1156,6 +1176,7 @@ void vfe_put(struct vfe_device *vfe)
 			vfe->was_streaming = 0;
 			vfe->res->hw_ops->vfe_halt(vfe);
 		}
+		disable_irq(vfe->irq);
 		camss_disable_clocks(vfe->nclocks, vfe->clock);
 		pm_runtime_put_sync(vfe->camss->dev);
 		vfe->res->hw_ops->pm_domain_off(vfe);
@@ -1850,8 +1871,16 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 	vfe->irq = ret;
 	snprintf(vfe->irq_name, sizeof(vfe->irq_name), "%s_%s%d",
 		 dev_name(dev), MSM_VFE_NAME, id);
+	/*
+	 * Keep the line disabled until the block is actually powered: the
+	 * handler touches VFE registers, and reading those with the power
+	 * domain or the clocks off wedges the interconnect - the phone dies on
+	 * the spot, with no oops to show for it. It gets enabled in vfe_get()
+	 * once clocks are up, and disabled again in vfe_put().
+	 */
 	ret = devm_request_irq(dev, vfe->irq, vfe->res->hw_ops->isr,
-			       IRQF_TRIGGER_RISING, vfe->irq_name, vfe);
+			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
+			       vfe->irq_name, vfe);
 	if (ret < 0) {
 		dev_err(dev, "request_irq failed: %d\n", ret);
 		return ret;
@@ -2005,6 +2034,7 @@ static int vfe_bpl_align_rdi(struct vfe_device *vfe)
 	switch (vfe->camss->res->version) {
 	case CAMSS_6150:
 	case CAMSS_6350:
+	case CAMSS_7150:
 	case CAMSS_7280:
 	case CAMSS_8250:
 	case CAMSS_8280XP:

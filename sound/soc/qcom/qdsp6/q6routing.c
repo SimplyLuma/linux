@@ -23,6 +23,7 @@
 #include "q6asm.h"
 #include "q6adm.h"
 #include "q6routing.h"
+#include "q6voice.h"
 
 #define DRV_NAME "q6routing-component"
 
@@ -76,6 +77,9 @@
 	{ mix_name, "SLIMBUS_4_TX", "SLIMBUS_4_TX" },		\
 	{ mix_name, "SLIMBUS_5_TX", "SLIMBUS_5_TX" },		\
 	{ mix_name, "SLIMBUS_6_TX", "SLIMBUS_6_TX" },		\
+	{ mix_name, "SLIMBUS_7_TX", "SLIMBUS_7_TX" },		\
+	{ mix_name, "VOC_REC_DL", "VOICE_RECORD_RX" },		\
+	{ mix_name, "VOC_REC_UL", "VOICE_RECORD_TX" },		\
 	{ mix_name, "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0"},	\
 	{ mix_name, "PRIMARY_TDM_TX_1", "PRIMARY_TDM_TX_1"},	\
 	{ mix_name, "PRIMARY_TDM_TX_2", "PRIMARY_TDM_TX_2"},	\
@@ -164,6 +168,15 @@
 		id, 1, 0, msm_routing_get_audio_mixer,			\
 		msm_routing_put_audio_mixer),				\
 	SOC_SINGLE_EXT("SLIMBUS_6_TX", SLIMBUS_6_TX,			\
+		id, 1, 0, msm_routing_get_audio_mixer,			\
+		msm_routing_put_audio_mixer),				\
+	SOC_SINGLE_EXT("SLIMBUS_7_TX", SLIMBUS_7_TX,			\
+		id, 1, 0, msm_routing_get_audio_mixer,			\
+		msm_routing_put_audio_mixer),				\
+	SOC_SINGLE_EXT("VOC_REC_DL", VOICE_RECORD_RX,			\
+		id, 1, 0, msm_routing_get_audio_mixer,			\
+		msm_routing_put_audio_mixer),				\
+	SOC_SINGLE_EXT("VOC_REC_UL", VOICE_RECORD_TX,			\
 		id, 1, 0, msm_routing_get_audio_mixer,			\
 		msm_routing_put_audio_mixer),				\
 	SOC_SINGLE_EXT("PRIMARY_TDM_TX_0", PRIMARY_TDM_TX_0,		\
@@ -388,9 +401,17 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	session->sample_rate = pdata->sample_rate;
 	session->channels = pdata->channels;
 	session->bits_per_sample = pdata->bits_per_sample;
+	session->perf_mode = perf_mode;
 
 	payload.num_copps = 0; /* only RX needs to use payload */
 	topology = NULL_COPP_TOPOLOGY;
+	/*
+	 * The call is mono, and so is the pseudo port the DSP reads the injected
+	 * stream from; the back end defaults to stereo.
+	 */
+	if (session->port_id == VOICE_PLAYBACK_TX)
+		session->channels = 1;
+
 	copp = q6adm_open(routing_data->dev, session->port_id,
 			      session->path_type, session->sample_rate,
 			      session->channels, topology, perf_mode,
@@ -414,6 +435,9 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	if (num_copps) {
 		payload.num_copps = num_copps;
 		payload.session_id = stream_id;
+		dev_dbg(routing_data->dev,
+			 "stream open: fe %d session %d -> port %#x (%d copp)\n",
+			 fedai_id, stream_id, session->port_id, num_copps);
 		q6adm_matrix_map(routing_data->dev, session->path_type,
 				 payload, perf_mode);
 	}
@@ -453,6 +477,9 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 	if (!session)
 		return;
 
+	dev_dbg(routing_data->dev, "stream close: fe %d (port %#x)\n",
+		 fedai_id, session->port_id);
+
 	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
 		if (session->copps[idx]) {
 			q6adm_close(routing_data->dev, session->copps[idx]);
@@ -464,6 +491,58 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 	session->copp_map = 0;
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_close);
+
+/*
+ * Re-send the ADM matrix for a session that is already streaming.
+ *
+ * The vendor stack rebuilds the matrix (msm_pcm_routing_build_matrix) every
+ * time the routes of a running front-end change; mainline only ever mapped it
+ * when the stream was opened. Touching a route mid-stream therefore left the
+ * DSP with the mapping it had before - which is exactly what happens when the
+ * in-call record tap is switched on while the injection stream is running.
+ */
+static void q6routing_build_matrix(struct msm_routing_data *data, int idx)
+{
+	struct session_data *session = &data->sessions[idx];
+	struct route_payload payload;
+	int num_copps = 0;
+	int j;
+
+	if (!session->copp_map || session->port_id < 0)
+		return;
+
+	memset(&payload, 0, sizeof(payload));
+	for_each_set_bit(j, &session->copp_map, MAX_COPPS_PER_PORT) {
+		payload.port_id[num_copps] = session->port_id;
+		payload.copp_idx[num_copps] = j;
+		num_copps++;
+	}
+
+	if (!num_copps)
+		return;
+
+	payload.num_copps = num_copps;
+	payload.session_id = idx + 1;
+
+	dev_dbg(data->dev, "rebuild matrix: session %d -> port %#x (%d copp)\n",
+		 idx + 1, session->port_id, num_copps);
+	q6adm_matrix_map(data->dev, session->path_type, payload,
+			 session->perf_mode);
+}
+
+/*
+ * Only the front-end whose route just changed, which is what the vendor does.
+ *
+ * Re-mapping every running session instead was tried and hangs: the ADM never
+ * answers a matrix map for a session that is already mapped while a call is
+ * up, and the control write blocks inside the kcontrol handler forever.
+ */
+static void q6routing_rebuild_matrix(struct msm_routing_data *data, int idx)
+{
+	mutex_lock(&data->lock);
+	q6routing_build_matrix(data, idx);
+	mutex_unlock(&data->lock);
+}
 
 static int msm_routing_get_audio_mixer(struct snd_kcontrol *kcontrol,
 				       struct snd_ctl_elem_value *ucontrol)
@@ -501,11 +580,34 @@ static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
 		if (session->port_id == be_id)
 			return 0;
 
+		/*
+		 * Routing one of the voice pseudo ports is what asks the voice
+		 * stream for its copy of the call, or offers it something to
+		 * mix in. The vendor stack triggers it from here too, and does
+		 * it *before* wiring the front-end into the backend - so the
+		 * DSP is already expecting the stream by the time the graph
+		 * carries it.
+		 */
+		if (be_id == VOICE_RECORD_RX || be_id == VOICE_RECORD_TX)
+			q6voice_incall_record_route(be_id == VOICE_RECORD_TX,
+						    true);
+		else if (be_id == VOICE_PLAYBACK_TX)
+			q6voice_incall_playback_route(true);
+
 		session->port_id = be_id;
 		snd_soc_dapm_mixer_update_power(dapm, kcontrol, 1, update);
+		/* Only the in-call pseudo ports are switched mid-stream. */
+		if (be_id >= VOICE_RECORD_RX && be_id <= VOICE_PLAYBACK_TX)
+			q6routing_rebuild_matrix(data, session_id);
 	} else {
 		if (session->port_id == -1 || session->port_id != be_id)
 			return 0;
+
+		if (be_id == VOICE_RECORD_RX || be_id == VOICE_RECORD_TX)
+			q6voice_incall_record_route(be_id == VOICE_RECORD_TX,
+						    false);
+		else if (be_id == VOICE_PLAYBACK_TX)
+			q6voice_incall_playback_route(false);
 
 		session->port_id = -1;
 		snd_soc_dapm_mixer_update_power(dapm, kcontrol, 0, update);
@@ -558,6 +660,19 @@ static const struct snd_kcontrol_new slimbus_5_rx_mixer_controls[] = {
 
 static const struct snd_kcontrol_new slimbus_6_rx_mixer_controls[] = {
 	Q6ROUTING_RX_MIXERS(SLIMBUS_6_RX) };
+
+/* Bluetooth SCO: this is where a call to a headset goes out and comes back. */
+static const struct snd_kcontrol_new slimbus_7_rx_mixer_controls[] = {
+	Q6ROUTING_RX_MIXERS(SLIMBUS_7_RX) };
+
+/*
+ * In-call injection: whatever a front-end plays here is mixed into what the
+ * far end hears. It is the return path of the record taps - together they let
+ * the CPU sit in the middle of a call (a Bluetooth headset, say) without the
+ * voice ever leaving the DSP for the modem.
+ */
+static const struct snd_kcontrol_new voice_playback_tx_mixer_controls[] = {
+	Q6ROUTING_RX_MIXERS(VOICE_PLAYBACK_TX) };
 
 static const struct snd_kcontrol_new pri_tdm_rx_0_mixer_controls[] = {
 	Q6ROUTING_RX_MIXERS(PRIMARY_TDM_RX_0) };
@@ -765,6 +880,12 @@ static const struct snd_soc_dapm_widget msm_qdsp6_widgets[] = {
 	SND_SOC_DAPM_MIXER("SLIMBUS_6_RX Audio Mixer", SND_SOC_NOPM, 0, 0,
 			   slimbus_6_rx_mixer_controls,
 			   ARRAY_SIZE(slimbus_6_rx_mixer_controls)),
+	SND_SOC_DAPM_MIXER("SLIMBUS_7_RX Audio Mixer", SND_SOC_NOPM, 0, 0,
+			   slimbus_7_rx_mixer_controls,
+			   ARRAY_SIZE(slimbus_7_rx_mixer_controls)),
+	SND_SOC_DAPM_MIXER("VOICE_PLAYBACK_TX Audio Mixer", SND_SOC_NOPM, 0, 0,
+			   voice_playback_tx_mixer_controls,
+			   ARRAY_SIZE(voice_playback_tx_mixer_controls)),
 	SND_SOC_DAPM_MIXER("PRI_MI2S_RX Audio Mixer", SND_SOC_NOPM, 0, 0,
 			   primary_mi2s_rx_mixer_controls,
 			   ARRAY_SIZE(primary_mi2s_rx_mixer_controls)),
@@ -967,6 +1088,8 @@ static const struct snd_soc_dapm_route intercon[] = {
 	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_4_RX Audio Mixer", "SLIMBUS_4_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_5_RX Audio Mixer", "SLIMBUS_5_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_6_RX Audio Mixer", "SLIMBUS_6_RX"),
+	Q6ROUTING_RX_DAPM_ROUTE("SLIMBUS_7_RX Audio Mixer", "SLIMBUS_7_RX"),
+	Q6ROUTING_RX_DAPM_ROUTE("VOICE_PLAYBACK_TX Audio Mixer", "VOICE_PLAYBACK_TX"),
 	Q6ROUTING_RX_DAPM_ROUTE("QUAT_MI2S_RX Audio Mixer", "QUAT_MI2S_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("QUIN_MI2S_RX Audio Mixer", "QUIN_MI2S_RX"),
 	Q6ROUTING_RX_DAPM_ROUTE("TERT_MI2S_RX Audio Mixer", "TERT_MI2S_RX"),

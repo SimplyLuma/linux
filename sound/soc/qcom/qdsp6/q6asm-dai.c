@@ -19,6 +19,7 @@
 #include <linux/dma-mapping.h>
 #include <sound/pcm_params.h>
 #include "q6asm.h"
+#include "q6dsp-common.h"
 #include "q6routing.h"
 #include "q6dsp-errno.h"
 
@@ -46,6 +47,11 @@
 enum stream_state {
 	Q6ASM_STREAM_IDLE = 0,
 	Q6ASM_STREAM_STOPPED,
+	/*
+	 * The session is open in the DSP but not fully set up. Kept apart
+	 * from STOPPED so that prepare() closes it before opening again.
+	 */
+	Q6ASM_STREAM_OPENED,
 	Q6ASM_STREAM_RUNNING,
 };
 
@@ -71,6 +77,12 @@ struct q6asm_dai_rtd {
 	uint32_t stream_id;
 	uint16_t session_id;
 	enum stream_state state;
+	/* What the DSP was last told, to know whether a prepare changes it. */
+	unsigned int prepared_rate;
+	unsigned int prepared_channels;
+	unsigned int prepared_pcm_count;
+	unsigned int prepared_pcm_size;
+	uint16_t prepared_bits;
 	uint32_t initial_samples_drop;
 	uint32_t trailing_samples_drop;
 	bool notify_on_drain;
@@ -222,8 +234,30 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 	}
 
 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+
+	/*
+	 * ALSA prepares a stream more than once - when it is set up and again
+	 * before it is started - and we tore the DSP session down and built it
+	 * again every single time, while the vendor stack opens it once.
+	 *
+	 * That is not just waste: the in-call playback the DSP was told about
+	 * stays bound to the session that existed when it was started, so a
+	 * needless reopen leaves the DSP reading a session nobody writes to.
+	 * Only redo the session when something the DSP was told has changed.
+	 */
+	if (q6dsp_is_sm7150() && prtd->state == Q6ASM_STREAM_RUNNING &&
+	    prtd->prepared_rate == runtime->rate &&
+	    prtd->prepared_channels == runtime->channels &&
+	    prtd->prepared_bits == prtd->bits_per_sample &&
+	    prtd->prepared_pcm_count == prtd->pcm_count &&
+	    prtd->prepared_pcm_size == prtd->pcm_size) {
+		dev_dbg(dev, "prepare with nothing changed, keeping the session\n");
+		return 0;
+	}
+
 	/* rate and channels are sent to audio driver */
-	if (prtd->state == Q6ASM_STREAM_RUNNING) {
+	if (prtd->state == Q6ASM_STREAM_RUNNING ||
+	    prtd->state == Q6ASM_STREAM_OPENED) {
 		/* clear the previous setup if any  */
 		ret = q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
 		if (ret < 0) {
@@ -269,6 +303,13 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 		goto open_err;
 	}
 
+	/*
+	 * Record it now: if a later step fails the session is still open in
+	 * the DSP, and the next prepare() has to close it first or the DSP
+	 * refuses the reopen with ADSP_EALREADY.
+	 */
+	prtd->state = Q6ASM_STREAM_OPENED;
+
 	prtd->session_id = q6asm_get_session_id(prtd->audio_client);
 	ret = q6routing_stream_open(soc_prtd->dai_link->id, LEGACY_PCM_MODE,
 			      prtd->session_id, substream->stream);
@@ -294,15 +335,22 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 			q6asm_read(prtd->audio_client, prtd->stream_id);
 
 	}
-	if (ret < 0)
+	if (ret < 0) {
 		dev_info(dev, "%s: CMD Format block failed\n", __func__);
-	else
+	} else {
 		prtd->state = Q6ASM_STREAM_RUNNING;
+		prtd->prepared_rate = runtime->rate;
+		prtd->prepared_channels = runtime->channels;
+		prtd->prepared_bits = prtd->bits_per_sample;
+		prtd->prepared_pcm_count = prtd->pcm_count;
+		prtd->prepared_pcm_size = prtd->pcm_size;
+	}
 
 	return ret;
 
 routing_err:
 	q6asm_cmd(prtd->audio_client, prtd->stream_id,  CMD_CLOSE);
+	prtd->state = Q6ASM_STREAM_STOPPED;
 open_err:
 	q6asm_unmap_memory_regions(substream->stream, prtd->audio_client);
 
@@ -446,6 +494,10 @@ static int q6asm_dai_open(struct snd_soc_component *component,
 		runtime->dma_bytes = q6asm_dai_hardware_capture.buffer_bytes_max;
 	}
 
+	/* 24-bit samples come out garbled in both directions on sm7150. */
+	if (q6dsp_is_sm7150())
+		runtime->hw.formats = SNDRV_PCM_FMTBIT_S16_LE;
+
 	if (pdata->sid < 0)
 		prtd->phys = substream->dma_buffer.addr;
 	else
@@ -462,7 +514,8 @@ static int q6asm_dai_close(struct snd_soc_component *component,
 	struct q6asm_dai_rtd *prtd = runtime->private_data;
 
 	if (prtd->audio_client) {
-		if (prtd->state == Q6ASM_STREAM_RUNNING) {
+		if (prtd->state == Q6ASM_STREAM_RUNNING ||
+		    prtd->state == Q6ASM_STREAM_OPENED) {
 			q6asm_cmd(prtd->audio_client, prtd->stream_id,
 				  CMD_CLOSE);
 			q6asm_unmap_memory_regions(substream->stream,

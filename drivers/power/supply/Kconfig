@@ -217,6 +217,16 @@ config BATTERY_QCOM_BATTMGR
 	  which is used on modern Qualcomm platforms to provide battery and
 	  power supply information.
 
+config BATTERY_QCOM_QG
+	tristate "Qualcomm PMIC QGauge driver"
+	depends on MFD_SPMI_PMIC
+	depends on IIO
+	help
+	  Say Y here to enable the Qualcomm Technologies, Inc. QGauge driver
+	  which uses the periodic sampling of the battery voltage and current
+	  to determine the battery state-of-charge (SOC) and supports other
+	  battery management features.
+
 config BATTERY_OLPC
 	tristate "One Laptop Per Child battery"
 	depends on OLPC_EC
@@ -838,6 +848,16 @@ config CHARGER_BQ25980
 	help
 	  Say Y to enable support for the TI BQ25980, BQ25975 and BQ25960
 	  series of fast battery chargers.
+
+config CHARGER_BQ25970
+	tristate "TI BQ25970 switched-capacitor charge pump driver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y to enable support for the TI BQ25970 switched-capacitor
+	  charge pump. Unlike the BQ25980/BQ25975/BQ25960 family, its
+	  control/status/ADC register layout is not compatible with that
+	  driver, so it gets its own.
 
 config CHARGER_BQ256XX
 	tristate "TI BQ256XX battery charger driver"
