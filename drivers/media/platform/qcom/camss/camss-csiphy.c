@@ -131,6 +131,46 @@ static u8 csiphy_get_bpp(const struct csiphy_format_info *formats,
 }
 
 /*
+ * csiphy_find_enabled_sink_sensor - Find the sensor on the enabled sink link
+ * @csiphy: CSIPHY device
+ * @exclude: remote pad to skip (the link being disabled), or NULL
+ *
+ * Several sensors may share one CSIPHY. Walk the entity's link list and
+ * return the subdev of the first sensor whose link to this CSIPHY's sink
+ * pad is enabled.
+ *
+ * Return the sensor subdev, or NULL if no sink link is enabled.
+ */
+static struct v4l2_subdev *
+csiphy_find_enabled_sink_sensor(struct csiphy_device *csiphy,
+				const struct media_pad *exclude)
+{
+	struct media_entity *entity = &csiphy->subdev.entity;
+	struct media_link *link;
+
+	list_for_each_entry(link, &entity->links, list) {
+		struct v4l2_subdev *sensor;
+
+		if (link->sink->entity != entity)
+			continue;
+		if (!(link->sink->flags & MEDIA_PAD_FL_SINK))
+			continue;
+		if (!(link->flags & MEDIA_LNK_FL_ENABLED))
+			continue;
+		if (exclude && link->source == exclude)
+			continue;
+		if (!is_media_entity_v4l2_subdev(link->source->entity))
+			continue;
+
+		sensor = media_entity_to_v4l2_subdev(link->source->entity);
+		if (sensor->host_priv)
+			return sensor;
+	}
+
+	return NULL;
+}
+
+/*
  * csiphy_set_clock_rates - Calculate and set clock rates on CSIPHY module
  * @csiphy: CSIPHY device
  */
@@ -267,13 +307,38 @@ static int csiphy_set_power(struct v4l2_subdev *sd, int on)
 static int csiphy_stream_on(struct csiphy_device *csiphy)
 {
 	struct csiphy_config *cfg = &csiphy->cfg;
+	struct v4l2_subdev *sensor;
+	struct camss_async_subdev *csd;
 	s64 link_freq;
-	u8 lane_mask = csiphy->res->hw_ops->get_lane_mask(&cfg->csi2->lane_cfg);
-	u8 bpp = csiphy_get_bpp(csiphy->res->formats->formats, csiphy->res->formats->nformats,
-				csiphy->fmt[MSM_CSIPHY_PAD_SINK].code);
-	u8 num_lanes = csiphy->cfg.csi2->lane_cfg.num_data;
+	u8 lane_mask;
+	u8 bpp;
+	u8 num_lanes;
 	u8 val;
 	int ret;
+
+	/*
+	 * Re-resolve the CSI2 config from the currently enabled sink link.
+	 * Several sensors can share this CSIPHY; the link that was enabled
+	 * last may have been disabled since, leaving cfg.csi2 stale.
+	 */
+	sensor = csiphy_find_enabled_sink_sensor(csiphy, NULL);
+	if (!sensor) {
+		dev_err(csiphy->camss->dev, "No enabled sink link on CSIPHY%d\n",
+			csiphy->id);
+		return -ENOLINK;
+	}
+	csd = sensor->host_priv;
+	if (!csd) {
+		dev_err(csiphy->camss->dev, "No CSI2 config on CSIPHY%d sink\n",
+			csiphy->id);
+		return -ENOLINK;
+	}
+	cfg->csi2 = &csd->interface.csi2;
+
+	lane_mask = csiphy->res->hw_ops->get_lane_mask(&cfg->csi2->lane_cfg);
+	bpp = csiphy_get_bpp(csiphy->res->formats->formats, csiphy->res->formats->nformats,
+				csiphy->fmt[MSM_CSIPHY_PAD_SINK].code);
+	num_lanes = cfg->csi2->lane_cfg.num_data;
 
 	link_freq = camss_get_link_freq(&csiphy->subdev.entity, bpp, num_lanes);
 
@@ -305,6 +370,13 @@ static int csiphy_stream_on(struct csiphy_device *csiphy)
 		/* Enforce reg write ordering between clk mux & lane enabling */
 		wmb();
 	}
+
+	/*
+	 * Reset the CSIPHY before enabling lanes so no stale lane
+	 * configuration from a previous sensor (e.g. 4-lane -> 1-lane
+	 * switch on a shared CSIPHY) survives.
+	 */
+	csiphy->res->hw_ops->reset(csiphy);
 
 	csiphy->res->hw_ops->lanes_enable(csiphy, cfg, link_freq, lane_mask);
 
@@ -733,24 +805,49 @@ static int csiphy_link_setup(struct media_entity *entity,
 			     const struct media_pad *local,
 			     const struct media_pad *remote, u32 flags)
 {
-	if ((local->flags & MEDIA_PAD_FL_SINK) &&
-	    (flags & MEDIA_LNK_FL_ENABLED)) {
-		struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(entity);
-		struct csiphy_device *csiphy = v4l2_get_subdevdata(sd);
+	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(entity);
+	struct csiphy_device *csiphy = v4l2_get_subdevdata(sd);
+
+	if (local->flags & MEDIA_PAD_FL_SINK) {
 		struct v4l2_subdev *sensor;
 		struct camss_async_subdev *csd;
 
-		/*
-		 * Several sensors may share a CSIPHY; only one may stream at
-		 * a time. Take the lane config from whichever link gets enabled
-		 * last and trust the pipeline handler / userspace for one-at-
-		 * a-time usage. Rejecting with -EBUSY here breaks consumers
-		 * (pipewire libcamera SPA) that probe cameras concurrently.
-		 */
 		sensor = media_entity_to_v4l2_subdev(remote->entity);
 		csd = sensor->host_priv;
-		if (csd)
-			csiphy->cfg.csi2 = &csd->interface.csi2;
+
+		if (flags & MEDIA_LNK_FL_ENABLED) {
+			/*
+			 * Several sensors may share a CSIPHY; only one may
+			 * stream at a time. Take the lane config from
+			 * whichever link gets enabled last and trust the
+			 * pipeline handler / userspace for one-at-a-time
+			 * usage. Rejecting with -EBUSY here breaks consumers
+			 * (pipewire libcamera SPA) that probe cameras
+			 * concurrently.
+			 */
+			if (csd)
+				csiphy->cfg.csi2 = &csd->interface.csi2;
+		} else if (csd && csiphy->cfg.csi2 == &csd->interface.csi2) {
+			/*
+			 * The link being disabled owned cfg.csi2. Re-scan
+			 * the remaining enabled sink links and take the
+			 * lane config from the first one found, or clear
+			 * cfg.csi2 if none remain.
+			 */
+			struct v4l2_subdev *remaining;
+
+			csiphy->cfg.csi2 = NULL;
+			remaining = csiphy_find_enabled_sink_sensor(csiphy,
+								    remote);
+			if (remaining) {
+				struct camss_async_subdev *rcsd =
+					remaining->host_priv;
+
+				if (rcsd)
+					csiphy->cfg.csi2 =
+						&rcsd->interface.csi2;
+			}
+		}
 	}
 
 	if ((local->flags & MEDIA_PAD_FL_SOURCE) &&

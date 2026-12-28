@@ -1562,7 +1562,11 @@ static int hi846_start_streaming(struct hi846 *hi846)
 		return ret;
 	}
 
-	hi846_set_video_mode(hi846, hi846->cur_mode->fps);
+	ret = hi846_set_video_mode(hi846, hi846->cur_mode->fps);
+	if (ret) {
+		dev_err(&client->dev, "failed to set video mode: %d\n", ret);
+		return ret;
+	}
 
 	ret = __v4l2_ctrl_handler_setup(hi846->sd.ctrl_handler);
 	if (ret)
@@ -1624,7 +1628,7 @@ static int hi846_set_stream(struct v4l2_subdev *sd, int enable)
 
 	if (!enable || ret) {
 		hi846_stop_streaming(hi846);
-		pm_runtime_put(&client->dev);
+		pm_runtime_put_sync(&client->dev);
 	}
 
 out:
@@ -1663,8 +1667,11 @@ static int hi846_power_on(struct hi846 *hi846)
 		return ret;
 
 	ret = regulator_bulk_enable(HI846_NUM_SUPPLIES, hi846->supplies);
-	if (ret < 0)
+	if (ret < 0) {
+		/* Release the vreg_l2p voltage vote so the rail is not stranded */
+		regulator_set_voltage(hi846->supplies[2].consumer, 0, INT_MAX);
 		return ret;
+	}
 
 	ret = clk_prepare_enable(hi846->clock);
 	if (ret < 0)
@@ -1673,16 +1680,16 @@ static int hi846_power_on(struct hi846 *hi846)
 	if (hi846->shutdown_gpio)
 		gpiod_set_value_cansleep(hi846->shutdown_gpio, 0);
 
-	/* 30us = 2400 cycles at 80Mhz */
-	usleep_range(30, 60);
+	usleep_range(2000, 3000);
 	if (hi846->rst_gpio)
 		gpiod_set_value_cansleep(hi846->rst_gpio, 0);
-	usleep_range(30, 60);
+	usleep_range(2000, 3000);
 
 	return 0;
 
 err_reg:
 	regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
+	regulator_set_voltage(hi846->supplies[2].consumer, 0, INT_MAX);
 
 	return ret;
 }
@@ -2049,7 +2056,7 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
 
 	v4l2_fwnode_endpoint_free(&bus_cfg);
 
-	hi846->rst_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
+	hi846->rst_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(hi846->rst_gpio)) {
 		dev_err(dev, "failed to get reset gpio: %pe\n",
 			hi846->rst_gpio);
@@ -2096,12 +2103,6 @@ static int hi846_probe(struct i2c_client *client)
 		return PTR_ERR(hi846->clock);
 	}
 
-	mclk_freq = clk_get_rate(hi846->clock);
-	if (mclk_freq != 25000000)
-		dev_warn(&client->dev,
-			 "External clock freq should be 25000000, not %u.\n",
-			 mclk_freq);
-
 	for (i = 0; i < HI846_NUM_SUPPLIES; i++)
 		hi846->supplies[i].supply = hi846_supply_names[i];
 
@@ -2109,6 +2110,14 @@ static int hi846_probe(struct i2c_client *client)
 				      hi846->supplies);
 	if (ret < 0)
 		return ret;
+
+	/* Check MCLK only after regulators are claimed, so -EPROBE_DEFER
+	 * from devm_regulator_bulk_get does not spam this warning. */
+	mclk_freq = clk_get_rate(hi846->clock);
+	if (mclk_freq != 25000000)
+		dev_warn(&client->dev,
+			 "External clock freq should be 25000000, not %u.\n",
+			 mclk_freq);
 
 	v4l2_i2c_subdev_init(&hi846->sd, client, &hi846_subdev_ops);
 	hi846->sd.internal_ops = &hi846_internal_ops;

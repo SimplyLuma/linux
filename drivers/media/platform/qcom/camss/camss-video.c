@@ -256,7 +256,10 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	struct media_entity *entity;
 	struct media_pad *pad;
 	struct v4l2_subdev *subdev;
+	struct v4l2_subdev *started[8];
+	int started_count = 0;
 	int ret;
+	int i;
 
 	ret = video_device_pipeline_alloc_start(vdev);
 	if (ret < 0) {
@@ -283,10 +286,18 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 
 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
 		if (ret < 0 && ret != -ENOIOCTLCMD)
-			goto error;
+			goto error_unwind;
+
+		if (started_count < ARRAY_SIZE(started))
+			started[started_count++] = subdev;
 	}
 
 	return 0;
+
+error_unwind:
+	/* Stop every subdev that was successfully started, in reverse order */
+	for (i = started_count - 1; i >= 0; i--)
+		v4l2_subdev_call(started[i], video, s_stream, 0);
 
 error:
 	video_device_pipeline_stop(vdev);
@@ -322,8 +333,14 @@ static void video_stop_streaming(struct vb2_queue *q)
 		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
 
 		if (ret) {
-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
-			return;
+			/*
+			 * Do not abort the teardown: a failing subdev must
+			 * not leave the remaining subdevs (especially the
+			 * sensor holding gpio67 / vreg_l2p) powered on.
+			 */
+			dev_err(video->camss->dev,
+				"Video pipeline stop failed on %s: %d, continuing\n",
+				subdev->name, ret);
 		}
 	}
 

@@ -396,11 +396,30 @@ static int gc2375h_enable_streams(struct v4l2_subdev *sd,
 				  u64 streams_mask)
 {
 	struct gc2375h *sensor = to_gc2375h(sd);
+	u64 id;
 	int ret;
+	int attempt;
 
-	ret = pm_runtime_resume_and_get(sensor->dev);
-	if (ret)
-		return ret;
+	for (attempt = 0; attempt < 2; attempt++) {
+		ret = pm_runtime_resume_and_get(sensor->dev);
+		if (ret)
+			return ret;
+
+		/* Verify the chip actually responded before streaming */
+		ret = cci_read(sensor->regmap, GC2375H_REG_CHIP_ID, &id, NULL);
+		if (!ret && id == GC2375H_CHIP_ID)
+			break;
+
+		dev_warn(sensor->dev, "chip id %#llx, expected %#x (attempt %d)\n",
+			 id, GC2375H_CHIP_ID, attempt + 1);
+		pm_runtime_put_sync(sensor->dev);
+
+		if (attempt == 1) {
+			dev_err(sensor->dev, "chip id mismatch after retry, giving up\n");
+			return ret ?: -ENODEV;
+		}
+		/* Power-cycle once and retry */
+	}
 
 	ret = cci_multi_reg_write(sensor->regmap, gc2375h_init_regs,
 				  ARRAY_SIZE(gc2375h_init_regs), NULL);
@@ -420,7 +439,7 @@ static int gc2375h_enable_streams(struct v4l2_subdev *sd,
 	return 0;
 
 err_put:
-	pm_runtime_put(sensor->dev);
+	pm_runtime_put_sync(sensor->dev);
 	return ret;
 }
 
@@ -433,7 +452,7 @@ static int gc2375h_disable_streams(struct v4l2_subdev *sd,
 
 	cci_write(sensor->regmap, GC2375H_REG_PAGE, 0x00, &ret);
 	cci_write(sensor->regmap, GC2375H_REG_MODE, GC2375H_MODE_STANDBY, &ret);
-	pm_runtime_put(sensor->dev);
+	pm_runtime_put_sync(sensor->dev);
 
 	return ret;
 }
@@ -484,12 +503,13 @@ static int gc2375h_power_on(struct device *dev)
 	if (ret)
 		goto disable_dvdd;
 
-	usleep_range(1000, 2000);
+	/* Let supplies and MCLK settle before releasing powerdown */
+	usleep_range(5000, 6000);
 	gpiod_set_value_cansleep(sensor->powerdown_gpio, 0);
-	usleep_range(1000, 2000);
+	usleep_range(2000, 3000);
 	gpiod_set_value_cansleep(sensor->reset_gpio, 0);
 	/* 8192 MCLK cycles before the first register access */
-	usleep_range(1000, 2000);
+	usleep_range(5000, 6000);
 
 	return 0;
 

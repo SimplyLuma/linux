@@ -758,6 +758,50 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
 	return ret;
 }
 
+static u32 csid_get_lane_assign(struct csiphy_lanes_cfg *lane_cfg, int num_lanes);
+
+/*
+ * csid_refresh_phy_cfg - Refresh CSID phy config from the linked CSIPHY
+ * @csid: CSID device
+ *
+ * Several sensors can share one CSIPHY, and the sensor linked to the CSIPHY
+ * may change between streams while the CSIPHY->CSID link stays enabled.
+ * Re-read the lane configuration from the CSIPHY's currently resolved
+ * cfg.csi2 so the CSID never keeps a stale lane count / phy selection.
+ */
+static void csid_refresh_phy_cfg(struct csid_device *csid)
+{
+	struct media_pad *pad;
+	struct v4l2_subdev *sd;
+	struct csiphy_device *csiphy;
+	struct csiphy_lanes_cfg *lane_cfg;
+
+	if (csid->tpg_linked)
+		return;
+
+	pad = media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_SINK]);
+	if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+		return;
+
+	sd = media_entity_to_v4l2_subdev(pad->entity);
+	if (sd->grp_id == TPG_GRP_ID)
+		return;
+
+	csiphy = v4l2_get_subdevdata(sd);
+	if (!csiphy->cfg.csi2)
+		return;
+
+	csid->phy.csiphy_id = csiphy->id;
+	lane_cfg = &csiphy->cfg.csi2->lane_cfg;
+	csid->phy.lane_cnt = lane_cfg->num_data;
+	if (lane_cfg->phy_cfg == V4L2_MBUS_CSI2_CPHY)
+		csid->phy.phy_sel = CSID_PHY_SEL_CPHY;
+	else
+		csid->phy.phy_sel = CSID_PHY_SEL_DPHY;
+	csid->phy.lane_assign = csid_get_lane_assign(lane_cfg,
+						     lane_cfg->num_data);
+}
+
 /*
  * csid_set_stream - Enable/disable streaming on CSID module
  * @sd: CSID V4L2 subdevice
@@ -785,12 +829,23 @@ static int csid_set_stream(struct v4l2_subdev *sd, int enable)
 		if (!csid->testgen.enabled &&
 		    !media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_SINK]))
 			return -ENOLINK;
+
+		/*
+		 * Refresh the phy config from the linked CSIPHY before
+		 * configuring the stream: the sensor behind a shared
+		 * CSIPHY may have changed since the CSIPHY->CSID link
+		 * was established.
+		 */
+		csid_refresh_phy_cfg(csid);
 	}
 
-	if (csid->phy.need_vc_update) {
-		csid->res->hw_ops->configure_stream(csid, enable);
-		csid->phy.need_vc_update = false;
-	}
+	/*
+	 * Always run configure_stream on stream state transitions so the
+	 * CSID RX path is reprogrammed even when need_vc_update was not
+	 * set (e.g. reusing a powered CSID across a sensor switch).
+	 */
+	csid->res->hw_ops->configure_stream(csid, enable);
+	csid->phy.need_vc_update = false;
 
 	return 0;
 }

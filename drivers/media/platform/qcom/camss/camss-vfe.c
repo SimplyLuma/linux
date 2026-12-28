@@ -555,9 +555,22 @@ int vfe_enable_output_v2(struct vfe_line *line)
 				   output->buf[i]->addr[0], line);
 		ops->reg_update(vfe, line->id);
 	}
-vfe_evt_touch();
+
+	/*
+	 * Arm the per-line stall watchdog and mark that the pre-stream
+	 * reg_update above will be dropped by the hardware (CSID/CSIPHY/
+	 * sensor are still off). vfe_isr_sof() re-issues a clean
+	 * reg_update on the first SOF.
+	 */
+	line->need_init_rup = true;
+	line->had_frame = false;
+	line->stall_cnt = 0;
+	atomic64_set(&line->last_frame_ns, ktime_get_ns());
+	line->last_gap_ns = 0;
 
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	schedule_delayed_work(&line->stall_work, msecs_to_jiffies(1500));
 
 	return 0;
 }
@@ -590,6 +603,7 @@ int vfe_queue_buffer_v2(struct camss_video *vid,
 		output->buf[output->gen2.active_num++] = buf;
 		ops->vfe_wm_update(vfe, output->wm_idx[0],
 				   buf->addr[0], line);
+		ops->reg_update(vfe, line->id);
 	} else {
 		vfe_buf_add_pending(output, buf);
 	}
@@ -835,6 +849,13 @@ int vfe_disable(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
 	int ret;
+
+	/*
+	 * Cancel the stall watchdog before tearing down the output.
+	 * Must not hold output_lock here: cancel_delayed_work_sync()
+	 * sleeps until the callback returns.
+	 */
+	cancel_delayed_work_sync(&line->stall_work);
 
 	ret = vfe_disable_output(line);
 	if (ret)

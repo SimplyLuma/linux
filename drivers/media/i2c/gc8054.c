@@ -927,7 +927,7 @@ static int gc8054_disable_streams(struct v4l2_subdev *sd,
 	int ret;
 
 	ret = cci_write(sensor->regmap, GC8054_REG_STREAM, 0x00, NULL);
-	pm_runtime_put(sensor->dev);
+	pm_runtime_put_sync(sensor->dev);
 
 	return ret;
 }
@@ -977,12 +977,16 @@ static int gc8054_power_on(struct device *dev)
 		return ret;
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(sensor->supplies), sensor->supplies);
-	if (ret)
+	if (ret) {
+		/* Release the vreg_l2p voltage vote so the rail is not stranded */
+		regulator_set_voltage(sensor->supplies[GC8054_VDIG].consumer, 0, INT_MAX);
 		return ret;
+	}
 
 	ret = clk_prepare_enable(sensor->clk);
 	if (ret) {
 		regulator_bulk_disable(ARRAY_SIZE(sensor->supplies), sensor->supplies);
+		regulator_set_voltage(sensor->supplies[GC8054_VDIG].consumer, 0, INT_MAX);
 		return ret;
 	}
 
