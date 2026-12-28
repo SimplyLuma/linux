@@ -996,7 +996,7 @@
 				regulator-max-microvolt = <1056000>;
 			};
 
-			/* 1.2 V for the Hi-846 and GC8054, 1.056 V for the S5K3M5SX */
+			/* 1.2 V for the Hi-846 and GC8054, 1.056 V for the S5K3M5 */
 			vreg_l2p_1p2: ldo2 {
 				regulator-name = "vreg_l2p";
 				regulator-min-microvolt = <1056000>;
